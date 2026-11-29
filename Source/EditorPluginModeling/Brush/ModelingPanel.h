@@ -1,7 +1,9 @@
 #pragma once
 
+#include <EditorFramework/Preferences/Preferences.h>
 #include <EditorPluginModeling/Brush/BrushActions.h>
 #include <EditorPluginModeling/Brush/BrushDocumentFixup.h>
+#include <EditorPluginModeling/Brush/ModelingPanelContent.h>
 #include <EditorPluginModeling/EditorPluginModelingDLL.h>
 #include <EditorUi/Runtime.h>
 #include <Foundation/Types/UniquePtr.h>
@@ -12,8 +14,8 @@
 
 class plDocument;
 class plDocumentObject;
-class plEditorUiDocumentFrame;
 class plEngineModelingView;
+class plEngineModelingHealthChip;
 class plBrushToolContext;
 
 struct plGameObjectEvent;
@@ -45,15 +47,35 @@ struct plModelingHealthIssue
   std::function<plStatus(const plDocumentObject*)> m_Fix;
 };
 
-/// \brief The Modeling dock panel. Sections: Mode, Draw (shape palette), Select, Edit (polygon operations), CSG,
-/// Pivot, Texture (per-face UV settings), Output (export and conversion) and Health (problems in the scene's brushes,
-/// each with a fix). Every button runs the same modeling command as its key.
+/// \brief What the modeling overlay remembers between sessions: the section open in each sub-mode and whether the
+/// section row shows.
+class PL_EDITORPLUGINMODELING_DLL plModelingOverlayPreferences : public plPreferences
+{
+  PL_ADD_DYNAMIC_REFLECTION(plModelingOverlayPreferences, plPreferences);
+
+public:
+  plModelingOverlayPreferences();
+
+  /// The section open in a sub-mode (plModelingPanelContent::Section), or -1 while its plate is closed.
+  plInt32 GetOpenSection(plInt32 iMode) const;
+  void SetOpenSection(plInt32 iMode, plInt32 iSection);
+
+  bool GetSectionsShown() const { return m_bSectionsShown; }
+  void SetSectionsShown(bool bShown);
+
+private:
+  plInt32 m_iObjectSection = 0;
+  plInt32 m_iVertexSection = 2;
+  plInt32 m_iEdgeSection = 2;
+  plInt32 m_iFaceSection = 2;
+  bool m_bSectionsShown = true;
+};
+
+/// \brief The modeling state of one scene: modes, enabled commands, texture settings and health issues, and what the
+/// overlay's buttons do. Every button runs the same modeling command as its key.
 ///
-/// The panel holds what the sections show (modes, enabled commands, texture settings, health issues) and runs what
-/// they do. The engine UI draws them (plEngineModelingView, which owns the panel).
-///
-/// A tab beside Properties in the scene's frame of the engine shell: the panel manager adds the view to every scene's
-/// frame when the frame is made.
+/// The overlays of the scene's views (plEngineModelingView) show this state; one panel serves all of them. While the
+/// Brush tool is off, the views show a health chip instead when the scene's brushes have problems.
 class PL_EDITORPLUGINMODELING_DLL plModelingPanel
 {
   PL_DISALLOW_COPY_AND_ASSIGN(plModelingPanel);
@@ -62,12 +84,12 @@ public:
   plModelingPanel(plDocument* pDocument);
   ~plModelingPanel();
 
-  /// \brief Unhooks from the document. Called when the document starts closing, which can be before the frame destroys
-  /// the view and with it the panel.
+  /// \brief Unhooks from the document. Called when the document starts closing.
   void DetachFromDocument();
 
-  /// \brief The view that shows the panel's state; nullptr while none does.
-  void SetView(plEngineModelingView* pView) { m_pView = pView; }
+  /// \brief An overlay that shows the panel's state; it is rebuilt when the state changes.
+  void AddView(plEngineModelingView* pView);
+  void RemoveView(plEngineModelingView* pView);
 
   // What the sections show
 
@@ -75,7 +97,7 @@ public:
   plDocument* GetSceneDocument() const { return m_pDocument; }
   plBrushToolContext* GetBrushContext() const;
 
-  /// The sub-mode the Mode buttons mark (plBrushSubMode), -1 while the Brush tool is inactive.
+  /// The sub-mode the mode chips mark (plBrushSubMode), -1 while the Brush tool is inactive.
   plInt32 GetCheckedMode() const { return m_iCheckedMode; }
 
   /// The shape the Draw palette has armed (plBrushShape), -1 for none.
@@ -96,6 +118,12 @@ public:
 
   const plDynamicArray<plModelingHealthIssue>& GetHealthIssues() const { return m_HealthIssues; }
 
+  /// The section whose plate is open in a sub-mode, or Section::Count while it is closed.
+  plModelingPanelContent::Section GetOpenSection(plInt32 iMode) const;
+
+  /// Whether the section row shows, or only the mode row.
+  bool GetSectionsShown() const;
+
   // What the sections do
 
   void PickMode(plInt32 iMode);
@@ -105,6 +133,16 @@ public:
   void SetSelectThrough(bool bEnable);
   void SetShowHiddenHandles(bool bEnable);
   void SetSnapToGrid(bool bEnable);
+
+  /// \brief Opens a section's plate in a sub-mode, or closes it when it is open (a click on its chip).
+  void ToggleSection(plInt32 iMode, plModelingPanelContent::Section section);
+  void SetSectionsShown(bool bShown);
+
+  /// \brief Turns the Brush tool on with the Health plate open (the health chip's click).
+  void OpenHealth();
+
+  /// \brief Leaves the Brush tool (the Done chip).
+  void LeaveTool();
 
   /// \brief Gives the selected faces these settings, as one "Edit Face Texturing" undo step.
   void ApplyTextureSettings(const plModelingTextureSettings& settings);
@@ -124,7 +162,6 @@ private:
   void OnRefreshHealth();
 
   // state
-  void DocumentManagerEventHandler(const plDocumentManager::Event& e);
   void GameObjectEventHandler(const plGameObjectEvent& e);
   void BrushModeEventHandler(const plBrushModeEvent& e);
   void BrushSelectionEventHandler(const plBrushSelectionEvent& e);
@@ -140,7 +177,10 @@ private:
   void ScheduleHealthRefresh();
   void CollectHealthIssues();
 
-  /// The engine front end redraws from the panel's state.
+  /// The views show a health chip while the Brush tool is off and there are issues.
+  void UpdateHealthChips();
+
+  /// The overlays redraw from the panel's state.
   void InvalidateView();
 
   // texture helpers
@@ -148,7 +188,7 @@ private:
 
   plDocument* m_pDocument = nullptr;
   plUniquePtr<plBrushDocumentFixup> m_pFixup;
-  plEngineModelingView* m_pView = nullptr; ///< the view that shows the panel; it owns the panel
+  plHybridArray<plEngineModelingView*, 4> m_Views; ///< the overlays that show the panel, one per view
 
   plInt32 m_iCheckedMode = -1;
   plInt32 m_iArmedShape = -1;
@@ -167,22 +207,22 @@ private:
   plString m_sSampleMaterial;
 
   plDynamicArray<plModelingHealthIssue> m_HealthIssues;
-  plEditorUiTimerGroup m_Timers; ///< the health refresh, 400 ms after the last change
+  plHybridArray<plUniquePtr<plEngineModelingHealthChip>, 4> m_HealthChips;
+  plEditorUiTimerGroup m_Timers; ///< the health refresh, 400 ms after the last change, and the health chip poll
   plUInt32 m_uiHealthTimer = 0;
-  plEventSubscriptionID m_DocumentManagerSubscription = 0;
 };
 
-/// \brief Shows a Modeling panel in the frame of every scene in the engine shell: a tab beside Properties.
+/// \brief Gives every scene a modeling panel while it is open; the overlays of its views find it with GetPanel.
 class PL_EDITORPLUGINMODELING_DLL plModelingPanelManager
 {
 public:
   static void Startup();
   static void Shutdown();
 
-  /// The panels that exist; they unhook from their documents at Shutdown.
-  static void RegisterPanel(plModelingPanel* pPanel);
-  static void UnregisterPanel(plModelingPanel* pPanel);
+  /// The panel of a scene, or nullptr for other documents.
+  static plModelingPanel* GetPanel(const plDocument* pDocument);
 
 private:
-  static void AddShellPanel(plEditorUiDocumentFrame& ref_frame);
+  static void DocumentManagerEventHandler(const plDocumentManager::Event& e);
+  static void AddPanel(plDocument* pDocument);
 };

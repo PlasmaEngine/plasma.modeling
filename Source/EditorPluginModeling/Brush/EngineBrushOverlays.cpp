@@ -1,8 +1,12 @@
 #include <EditorPluginModeling/EditorPluginModelingPCH.h>
 
+#include <EditorFramework/Document/GameObjectDocument.h>
+#include <EditorFramework/DocumentWindow/EngineDocumentWindow.h>
 #include <EditorFramework/DocumentWindow/EngineViewWidget.h>
 #include <EditorFramework/EngineShell/EngineViewPanel.h>
 #include <EditorPluginModeling/Brush/EngineBrushOverlays.h>
+#include <EditorPluginModeling/Brush/EngineModelingPanel.h>
+#include <EditorPluginModeling/Brush/ModelingPanel.h>
 #include <EditorUi/Content.h>
 #include <EditorUi/Drawings.h>
 #include <EditorUi/KeyChord.h>
@@ -20,20 +24,12 @@ namespace
 {
   using plModelingEngineUi::MarkingMenuItemCount;
 
-  /// The strip's place over the view slot, from its top-left.
-  constexpr float s_fStripMargin = 10.0f;
+  /// The overlay's place over the view slot, from its top-left.
+  constexpr float s_fOverlayMargin = 10.0f;
 
-  // mode strip
-  constexpr float s_fPillPadding = 3.0f; ///< 1 px border and 2 px padding
-  constexpr float s_fChipHeight = 24.0f;
-  constexpr float s_fPillHeight = s_fChipHeight + 2 * s_fPillPadding;
-  constexpr float s_fChipGap = 2.0f;
-  constexpr float s_fKeyHeight = 16.0f;
-  constexpr float s_fInfoGap = 4.0f;
-  constexpr float s_fInfoHeight = 20.0f;
-  constexpr plUInt32 s_uiChipFontSize = plEditorUi::FontSize - 1;
-  constexpr plUInt32 s_uiKeyFontSize = plEditorUi::MinFontSize;
-  constexpr plUInt32 s_uiInfoFontSize = plEditorUi::FontSize - 2;
+  // health chip
+  constexpr float s_fHealthChipHeight = 26.0f;
+  constexpr plUInt32 s_uiHealthFontSize = plEditorUi::FontSize - 1;
 
   // marking menu
   constexpr float s_fMenuWidth = 420.0f;
@@ -82,173 +78,234 @@ namespace
     return plRectFloat(plMath::Round(fX - fWidth * 0.5f) - 2.0f, plMath::Round(fY - fPlateHeight * 0.5f), fWidth + 4.0f, fPlateHeight + 4.0f);
   }
 
-  /// One chip of the strip: its label, the key shown as a key cap and the tooltip.
-  struct Chip
-  {
-    plString m_sName;
-    plString m_sLabel;
-    plString m_sKey;
-    plString m_sTooltip;
-    bool m_bActive = false;
-    bool m_bSeparatorBefore = false;
-  };
-
-  float KeyWidth(plStringView sKey)
-  {
-    return plMath::Ceil(plEditorUi::MeasureCodeText(sKey, s_uiKeyFontSize)) + 10.0f;
-  }
-
-  float ChipWidth(const Chip& chip)
-  {
-    const float fLabel = plMath::Ceil(plEditorUi::MeasureText(chip.m_sLabel, s_uiChipFontSize));
-    return 8.0f + fLabel + (chip.m_sKey.IsEmpty() ? 0.0f : 6.0f + KeyWidth(chip.m_sKey)) + 8.0f;
-  }
-
-  /// A compact key cap inside a chip: a plate with a 2 px bottom edge and the key in the code face.
-  void BuildKeyCap(plUiElement* pParent, plStringView sKey, float x, float y)
-  {
-    using namespace plEditorUi;
-
-    const float fWidth = KeyWidth(sKey);
-
-    plUiPanel* pEdge = Panel(pParent);
-    Place(pEdge, x, y, fWidth, s_fKeyHeight);
-    pEdge->m_Color = Border();
-    pEdge->m_vCornerRadius = plVec4(3);
-
-    plUiPanel* pFace = Panel(pEdge);
-    Place(pFace, 1.0f, 1.0f, fWidth - 2.0f, s_fKeyHeight - 3.0f);
-    pFace->m_Color = plEditorUi::Surface();
-    pFace->m_vCornerRadius = plVec4(2);
-
-    plUiText* pText = Text(pEdge, sKey);
-    Place(pText, 0.0f, 0.0f, fWidth, s_fKeyHeight - 1.0f);
-    pText->m_hFont = GetCodeFont();
-    pText->m_uiFontSize = s_uiKeyFontSize;
-    pText->m_Color = Dim();
-    pText->m_HAlign = plUiTextHAlign::Center;
-  }
-
-  /// A chip: a borderless button; the active one sits on the selection fill with a 2 px accent bottom edge.
-  void BuildChip(plUiElement* pParent, const Chip& chip, float x, float fWidth, plBlackboard& ref_board)
-  {
-    using namespace plEditorUi;
-
-    plUiButton* pButton = Button(pParent, {}, chip.m_sName);
-    pButton->ClearChildren();
-    Place(pButton, x, s_fPillPadding, fWidth, s_fChipHeight);
-    pButton->m_Color = chip.m_bActive ? Selection() : plColorGammaUB(0, 0, 0, 0);
-    pButton->m_HoverColor = chip.m_bActive ? Selection() : Raised();
-    pButton->m_PressedColor = pButton->m_HoverColor;
-    pButton->m_vCornerRadius = plVec4(4);
-    pButton->m_hStyle = GetGhostStyle();
-
-    if (chip.m_bActive)
-    {
-      plUiPanel* pEdge = Panel(pButton);
-      Place(pEdge, 2.0f, s_fChipHeight - 2.0f, fWidth - 4.0f, 2.0f);
-      pEdge->m_Color = Accent();
-    }
-
-    const float fLabel = plMath::Ceil(MeasureText(chip.m_sLabel, s_uiChipFontSize));
-    plUiText* pText = Text(pButton, chip.m_sLabel);
-    Place(pText, 8.0f, 0.0f, fLabel + 2.0f, s_fChipHeight);
-    pText->m_uiFontSize = s_uiChipFontSize;
-    pText->m_Color = chip.m_bActive ? Foreground() : Muted();
-
-    if (!chip.m_sKey.IsEmpty())
-      BuildKeyCap(pButton, chip.m_sKey, 8.0f + fLabel + 6.0f, (s_fChipHeight - s_fKeyHeight) * 0.5f);
-
-    SetToolTip(ref_board, chip.m_sName, chip.m_sTooltip);
-  }
-
-  /// The strip's content: what it draws, and in the engine shell the chips' clicks.
-  class plEditorUiBrushModeStrip : public plEditorUiContent
+  /// The health chip's content: what it draws, and its click.
+  class plEditorUiModelingHealthChip : public plEditorUiContent
   {
   public:
-    plEditorUiBrushModeStrip()
-      : plEditorUiContent("Modeling.ModeStrip")
+    plEditorUiModelingHealthChip()
+      : plEditorUiContent("Modeling.HealthChip")
     {
     }
 
-    plDelegate<void(plStringView)> m_OnChip;
+    plDelegate<void()> m_OnClick;
 
   protected:
     void OnUiEvent(const plMsgUiEvent& event) override
     {
-      const plStringView sId = event.m_sIdentifier.GetView();
-      if (sId.StartsWith("Strip.") && m_OnChip.IsValid())
-        m_OnChip(sId);
+      if (event.m_sIdentifier.GetView() == "Mo.health" && m_OnClick.IsValid())
+        m_OnClick();
     }
   };
+
+  /// The view the overlay shows the section row and plate in: the one last pressed in, else the window's first.
+  bool IsActiveView(const plEngineViewWidget* pView)
+  {
+    const plEngineDocumentWindow* pWindow = pView->GetDocumentWindow();
+    if (pWindow == nullptr || pWindow->GetViewWidgets().GetCount() <= 1)
+      return true;
+
+    const plEngineViewWidget* pFocused = plEngineViewWidget::GetEngineShellFocusedView();
+    for (const plEngineViewWidget* pOther : pWindow->GetViewWidgets())
+    {
+      if (pOther == pFocused)
+        return pOther == pView;
+    }
+
+    return pWindow->GetViewWidgets()[0] == pView;
+  }
 } // namespace
 
 //////////////////////////////////////////////////////////////////////////
-// mode strip
+// modeling overlay
 
-plEngineBrushModeStrip::plEngineBrushModeStrip(plEngineViewWidget* pView, plBrushToolContext* pContext)
+plEngineModelingOverlay::plEngineModelingOverlay(plEngineViewWidget* pView, plBrushToolContext* pContext, plModelingPanel* pPanel)
   : m_pView(pView)
   , m_pContext(pContext)
+  , m_pModelingPanel(pPanel)
 {
-  plBrushToolContext::s_ModeEvents.AddEventHandler(plMakeDelegate(&plEngineBrushModeStrip::BrushModeEventHandler, this));
-  m_ViewSubscription = m_pView->m_Destroying.AddEventHandler(plMakeDelegate(&plEngineBrushModeStrip::ViewDestroyingHandler, this));
+  m_ViewSubscription = m_pView->m_Destroying.AddEventHandler(plMakeDelegate(&plEngineModelingOverlay::ViewDestroyingHandler, this));
 
-  // the info line follows the tool's live measurements, handle occlusion follows the camera, and the strip follows the
-  // view into the panel that shows it
+  // handle occlusion follows the camera, the overlay follows the view into the panel that shows it, and the full overlay
+  // follows the active view
   m_Timers.Start(plTime::MakeFromMilliseconds(100), [this]()
     { Poll(); }, true);
 
+  UpdateFull();
   FollowPanel();
-  Rebuild();
 }
 
-plEngineBrushModeStrip::~plEngineBrushModeStrip()
+plEngineModelingOverlay::~plEngineModelingOverlay()
 {
   m_Timers.StopAll();
   Detach();
 
   if (m_pView != nullptr)
     m_pView->m_Destroying.RemoveEventHandler(m_ViewSubscription);
-
-  plBrushToolContext::s_ModeEvents.RemoveEventHandler(plMakeDelegate(&plEngineBrushModeStrip::BrushModeEventHandler, this));
 }
 
-void plEngineBrushModeStrip::ViewDestroyingHandler(plEngineViewWidget& ref_view)
+void plEngineModelingOverlay::ViewDestroyingHandler(plEngineViewWidget& ref_view)
 {
+  PL_IGNORE_UNUSED(ref_view);
+
   // the view goes with its window before the tool does; its event goes with it
   Detach();
   m_pView = nullptr;
   m_ViewSubscription = 0;
 }
 
-bool plEngineBrushModeStrip::FollowPanel()
+bool plEngineModelingOverlay::FollowPanel()
 {
   plEditorUiEngineViewPanel* pPanel = m_pView != nullptr ? plEditorUiEngineViewPanel::FindForView(m_pView) : nullptr;
   if (pPanel == m_pPanel)
     return m_pPanel != nullptr;
 
-  // a panel that no longer shows the view may be gone, and its children with it: the strip only forgets it
+  // a panel that no longer shows the view may be gone, and its children with it: the overlay only forgets it
+  m_pPanel = pPanel;
+  m_pContent = nullptr;
+
+  // the scene's panel goes when the scene closes, which can be before the tool
+  m_pModelingPanel = plModelingPanelManager::GetPanel(m_pContext->GetDocument());
+
+  if (m_pPanel == nullptr || m_pModelingPanel == nullptr)
+    return false;
+
+  plEngineModelingView* pContent = PL_DEFAULT_NEW(plEngineModelingView, m_pModelingPanel, m_pContext);
+  pContent->SetCompact(!m_bFull);
+
+  // the overlay covers only its plates: the view shows around them
+  pContent->m_OnLayout = [this](const plVec2& vSize, plArrayPtr<const plRectFloat> coverRects)
+  {
+    if (m_pPanel != nullptr && m_pContent != nullptr)
+      m_pPanel->SetOverlayChild(*m_pContent, plRectFloat(s_fOverlayMargin, s_fOverlayMargin, vSize.x, vSize.y), coverRects);
+  };
+
+  // the keys move after the event that asked for them
+  pContent->m_OnHoldKeys = [this](bool bHold)
+  {
+    m_Timers.Start(plTime::MakeZero(), [this, bHold]()
+      {
+        if (m_pPanel != nullptr && m_pContent != nullptr)
+          m_pPanel->SetOverlayChildFocus(*m_pContent, bHold);
+      });
+  };
+
+  m_pContent = static_cast<plEngineModelingView*>(m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent, plFoundation::GetDefaultAllocator())));
+  return true;
+}
+
+void plEngineModelingOverlay::Detach()
+{
+  // removing the child also ends it being an overlay and gives back the keys it held
+  if (m_pPanel != nullptr && m_pContent != nullptr && m_pView != nullptr && plEditorUiEngineViewPanel::FindForView(m_pView) == m_pPanel)
+  {
+    m_pPanel->SetOverlayChildFocus(*m_pContent, false);
+    m_pPanel->RemoveChild(m_pContent);
+  }
+
+  m_pPanel = nullptr;
+  m_pContent = nullptr;
+}
+
+void plEngineModelingOverlay::UpdateFull()
+{
+  m_bFull = m_pView == nullptr || IsActiveView(m_pView);
+}
+
+void plEngineModelingOverlay::Poll()
+{
+  m_pContext->UpdateForCamera();
+
+  if (!FollowPanel() || m_pContent == nullptr)
+    return;
+
+  UpdateFull();
+  m_pContent->SetCompact(!m_bFull);
+
+  // the room the rows wrap in and the plate fits in
+  const plVec2 vView = m_pView->GetViewportSize();
+  m_pContent->SetAvailableSize(plVec2(vView.x - 2.0f * s_fOverlayMargin, vView.y - 2.0f * s_fOverlayMargin));
+}
+
+//////////////////////////////////////////////////////////////////////////
+// health chip
+
+plEngineModelingHealthChip::plEngineModelingHealthChip(plEngineViewWidget* pView, plModelingPanel* pPanel)
+  : m_pView(pView)
+  , m_pModelingPanel(pPanel)
+{
+  m_ViewSubscription = m_pView->m_Destroying.AddEventHandler(plMakeDelegate(&plEngineModelingHealthChip::ViewDestroyingHandler, this));
+
+  m_Timers.Start(plTime::MakeFromMilliseconds(250), [this]()
+    {
+      const plEditorUiContent* pShown = m_pContent;
+      if (FollowPanel() && (m_pContent != pShown || m_uiShownCount != m_pModelingPanel->GetHealthIssues().GetCount()))
+        Rebuild();
+    }, true);
+
+  FollowPanel();
+  Rebuild();
+}
+
+plEngineModelingHealthChip::~plEngineModelingHealthChip()
+{
+  m_Timers.StopAll();
+  Detach();
+
+  if (m_pView != nullptr)
+    m_pView->m_Destroying.RemoveEventHandler(m_ViewSubscription);
+}
+
+void plEngineModelingHealthChip::Invalidate()
+{
+  Rebuild();
+}
+
+void plEngineModelingHealthChip::ViewDestroyingHandler(plEngineViewWidget& ref_view)
+{
+  PL_IGNORE_UNUSED(ref_view);
+
+  Detach();
+  m_pView = nullptr;
+  m_ViewSubscription = 0;
+}
+
+bool plEngineModelingHealthChip::FollowPanel()
+{
+  plEditorUiEngineViewPanel* pPanel = m_pView != nullptr ? plEditorUiEngineViewPanel::FindForView(m_pView) : nullptr;
+  if (pPanel == m_pPanel)
+    return m_pPanel != nullptr;
+
   m_pPanel = pPanel;
   m_pContent = nullptr;
 
   if (m_pPanel == nullptr)
     return false;
 
-  // a chip clicked in the strip; the strip is rebuilt after the click's event
-  plEditorUiBrushModeStrip* pContent = PL_DEFAULT_NEW(plEditorUiBrushModeStrip);
-  pContent->m_OnChip = [this](plStringView sChip)
+  // the click turns the tool on, which puts the modeling overlay into this panel: it runs after the click's event
+  plEditorUiModelingHealthChip* pContent = PL_DEFAULT_NEW(plEditorUiModelingHealthChip);
+  pContent->m_OnClick = [this]()
   {
-    m_Timers.Start(plTime::MakeZero(), [this, sChip = plString(sChip)]()
-      { ActivateChip(sChip); });
+    plModelingPanel* pModelingPanel = m_pModelingPanel;
+    plEditorUiRuntime::RunAfterFrame([pModelingPanel]()
+      {
+        // the panel may have gone with its scene in the meantime
+        for (plDocumentManager* pManager : plDocumentManager::GetAllDocumentManagers())
+        {
+          for (plDocument* pDocument : pManager->GetAllOpenDocuments())
+          {
+            if (plModelingPanelManager::GetPanel(pDocument) == pModelingPanel)
+              pModelingPanel->OpenHealth();
+          }
+        }
+      });
   };
 
   m_pContent = m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent, plFoundation::GetDefaultAllocator()));
   return true;
 }
 
-void plEngineBrushModeStrip::Detach()
+void plEngineModelingHealthChip::Detach()
 {
-  // removing the child also ends it being an overlay
   if (m_pPanel != nullptr && m_pContent != nullptr && m_pView != nullptr && plEditorUiEngineViewPanel::FindForView(m_pView) == m_pPanel)
     m_pPanel->RemoveChild(m_pContent);
 
@@ -256,173 +313,51 @@ void plEngineBrushModeStrip::Detach()
   m_pContent = nullptr;
 }
 
-void plEngineBrushModeStrip::ActivateChip(plStringView sChip)
-{
-  plUInt32 uiValue = 0;
-
-  if (sChip.StartsWith("Strip.mode.") && plConversionUtils::StringToUInt(plStringView(sChip.GetStartPointer() + 11, sChip.GetEndPointer()), uiValue).Succeeded())
-  {
-    m_pContext->SetSubMode(static_cast<plBrushSubMode::Enum>(uiValue));
-  }
-  else if (sChip.StartsWith("Strip.faces.") && plConversionUtils::StringToUInt(plStringView(sChip.GetStartPointer() + 12, sChip.GetEndPointer()), uiValue).Succeeded())
-  {
-    m_pContext->SetFaceGranularity(static_cast<plBrushFaceGranularity::Enum>(uiValue));
-  }
-
-  // a refused switch (no brush selected) must not leave a lying chip
-  Rebuild();
-}
-
-void plEngineBrushModeStrip::BrushModeEventHandler(const plBrushModeEvent& e)
-{
-  if (e.m_pContext != m_pContext)
-    return;
-
-  Rebuild();
-}
-
-void plEngineBrushModeStrip::Poll()
-{
-  m_pContext->UpdateForCamera();
-
-  const plEditorUiContent* pShown = m_pContent;
-  if (!FollowPanel())
-    return;
-
-  if (m_pContent == pShown && m_pContext->GetInfoText() == m_sInfo)
-    return;
-
-  Rebuild();
-}
-
-void plEngineBrushModeStrip::Rebuild()
+void plEngineModelingHealthChip::Rebuild()
 {
   using namespace plEditorUi;
 
   if (m_pContent == nullptr || !m_pContent->IsReady())
     return;
 
-  m_sInfo = m_pContext->GetInfoText();
-  auto& board = m_pContent->GetSurface()->GetBlackboard();
+  m_uiShownCount = m_pModelingPanel->GetHealthIssues().GetCount();
 
-  // the chips show the keys as currently bound in the shortcut editor
-  const plModelingCommand::Enum modeCommands[] = {plModelingCommand::ModeObject, plModelingCommand::ModeVertex, plModelingCommand::ModeEdge, plModelingCommand::ModeFace};
-  const char* szLabels[] = {"Object", "Vertex", "Edge", "Face"};
-  const char* szHints[] = {"Draw and place brushes", "Edit vertices", "Edit edges", "Edit faces"};
-  const plBrushSubMode::Enum mode = m_pContext->GetSubMode();
+  plStringBuilder sLabel;
+  sLabel.SetFormat(m_uiShownCount == 1 ? "{} brush issue" : "{} brush issues", m_uiShownCount);
 
-  auto chipName = [](plStringView sKind, plUInt32 uiValue)
-  {
-    plStringBuilder sName;
-    sName.SetFormat("Strip.{}.{}", sKind, uiValue);
-    return plString(sName);
-  };
-
-  plHybridArray<Chip, 6> chips;
-  for (plUInt32 i = 0; i < 4; ++i)
-  {
-    Chip& chip = chips.ExpandAndGetRef();
-    chip.m_sName = chipName("mode", i);
-    chip.m_sLabel = szLabels[i];
-    chip.m_bActive = static_cast<plUInt32>(mode) == i;
-
-    const plString sKey = plBrushActions::GetShortcutText(modeCommands[i]);
-    plStringBuilder sTooltip = szHints[i];
-    if (!sKey.IsEmpty())
-      sTooltip.AppendFormat(" ({})", sKey);
-    chip.m_sTooltip = sTooltip;
-
-    // Object's key (Esc) is in its tooltip only
-    if (i != 0)
-      chip.m_sKey = sKey;
-  }
-
-  // Face mode only: what a click takes, the whole face as rendered or one polygon of the mesh
-  if (mode == plBrushSubMode::Face)
-  {
-    const plString sKey = plBrushActions::GetShortcutText(plModelingCommand::ToggleFaceGranularity);
-    plStringBuilder sKeyHint;
-    if (!sKey.IsEmpty())
-      sKeyHint.SetFormat(" ({} switches)", sKey);
-
-    Chip& csg = chips.ExpandAndGetRef();
-    csg.m_sName = chipName("faces", plBrushFaceGranularity::Surface);
-    csg.m_sLabel = "CSG";
-    csg.m_sTooltip = plStringBuilder("CSG faces: a click selects a whole face as rendered, all its cut pieces and cut faces included", sKeyHint);
-    csg.m_bActive = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Surface;
-    csg.m_bSeparatorBefore = true;
-
-    Chip& mesh = chips.ExpandAndGetRef();
-    mesh.m_sName = chipName("faces", plBrushFaceGranularity::Polygon);
-    mesh.m_sLabel = "Mesh";
-    mesh.m_sTooltip = plStringBuilder("Mesh faces: a click selects one polygon of the brush's own mesh", sKeyHint);
-    mesh.m_bActive = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
-  }
-
-  // the pill: the chips in a row on a plate with a hairline border
-  float fPillWidth = s_fPillPadding;
-  for (plUInt32 i = 0; i < chips.GetCount(); ++i)
-  {
-    if (i > 0)
-      fPillWidth += chips[i].m_bSeparatorBefore ? 9.0f : s_fChipGap;
-    fPillWidth += ChipWidth(chips[i]);
-  }
-  fPillWidth += s_fPillPadding;
-
-  const float fInfoWidth = m_sInfo.IsEmpty() ? 0.0f : plMath::Ceil(MeasureCodeText(m_sInfo, s_uiInfoFontSize)) + 16.0f;
-  const float fWidth = plMath::Max(fPillWidth, fInfoWidth);
-  const float fHeight = s_fPillHeight + (m_sInfo.IsEmpty() ? 0.0f : s_fInfoGap + s_fInfoHeight);
+  const float fLabel = plMath::Ceil(MeasureText(sLabel, s_uiHealthFontSize));
+  const float fWidth = 8.0f + 14.0f + 6.0f + fLabel + 10.0f;
 
   plUiPanel* pRoot = Panel();
-  pRoot->m_Color = Background();
+  pRoot->m_Color = plColorGammaUB(0, 0, 0, 0);
 
-  plUiPanel* pPill = Panel(pRoot);
-  Place(pPill, 0.0f, 0.0f, fPillWidth, s_fPillHeight);
-  pPill->m_Color = Background();
-  pPill->m_fBorderWidth = 1.0f;
-  pPill->m_BorderColor = Line();
-  pPill->m_vCornerRadius = plVec4(6);
+  // a pill in the warning colour; the button fills it
+  plUiButton* pButton = Button(pRoot, {}, "Mo.health");
+  pButton->ClearChildren();
+  Place(pButton, 0.0f, 0.0f, fWidth, s_fHealthChipHeight);
+  pButton->m_Color = Background();
+  pButton->m_HoverColor = Raised();
+  pButton->m_PressedColor = Raised();
+  pButton->m_fBorderWidth = 1.0f;
+  pButton->m_BorderColor = Line();
+  pButton->m_vCornerRadius = plVec4(6);
+  pButton->m_hStyle = GetGhostStyle();
 
-  float x = s_fPillPadding;
-  for (plUInt32 i = 0; i < chips.GetCount(); ++i)
-  {
-    if (i > 0 && chips[i].m_bSeparatorBefore)
-    {
-      plUiPanel* pSeparator = Panel(pPill);
-      Place(pSeparator, x + 4.0f, s_fPillPadding + 5.0f, 1.0f, s_fChipHeight - 10.0f);
-      pSeparator->m_Color = Line();
-      x += 9.0f;
-    }
-    else if (i > 0)
-    {
-      x += s_fChipGap;
-    }
+  plUiImage* pIcon = SvgImage(pButton, IconPath(Icon::Warning));
+  Place(pIcon, 8.0f, (s_fHealthChipHeight - 14.0f) * 0.5f, 14.0f, 14.0f);
+  pIcon->m_Color = Warning();
 
-    const float fChip = ChipWidth(chips[i]);
-    BuildChip(pPill, chips[i], x, fChip, board);
-    x += fChip;
-  }
+  plUiText* pText = Text(pButton, sLabel);
+  Place(pText, 8.0f + 14.0f + 6.0f, 0.0f, fLabel + 2.0f, s_fHealthChipHeight);
+  pText->m_uiFontSize = s_uiHealthFontSize;
+  pText->m_Color = Warning();
 
-  // the info line: live measurements in the code face
-  if (!m_sInfo.IsEmpty())
-  {
-    plUiPanel* pInfo = Panel(pRoot);
-    Place(pInfo, 0.0f, s_fPillHeight + s_fInfoGap, fInfoWidth, s_fInfoHeight);
-    pInfo->m_Color = Background();
-    pInfo->m_vCornerRadius = plVec4(4);
-
-    plUiText* pText = Text(pInfo, m_sInfo);
-    Place(pText, 8.0f, 0.0f, fInfoWidth - 16.0f, s_fInfoHeight);
-    pText->m_hFont = GetCodeFont();
-    pText->m_uiFontSize = s_uiInfoFontSize;
-    pText->m_Color = Foreground();
-  }
+  SetToolTip(m_pContent->GetSurface()->GetBlackboard(), "Mo.health", "Problems in this scene's brushes: click to open the Brush tool's Health list");
 
   m_pContent->SetDocument(Finish(pRoot));
 
-  // the overlay covers only the two plates: the view shows around them
-  const plRectFloat cover[] = {plRectFloat(0.0f, 0.0f, fPillWidth, s_fPillHeight), plRectFloat(0.0f, s_fPillHeight + s_fInfoGap, fInfoWidth, s_fInfoHeight)};
-  m_pPanel->SetOverlayChild(*m_pContent, plRectFloat(s_fStripMargin, s_fStripMargin, fWidth, fHeight), plArrayPtr<const plRectFloat>(cover, m_sInfo.IsEmpty() ? 1u : 2u));
+  const plRectFloat cover[] = {plRectFloat(0.0f, 0.0f, fWidth, s_fHealthChipHeight)};
+  m_pPanel->SetOverlayChild(*m_pContent, plRectFloat(s_fOverlayMargin, s_fOverlayMargin, fWidth, s_fHealthChipHeight), cover);
 }
 
 //////////////////////////////////////////////////////////////////////////

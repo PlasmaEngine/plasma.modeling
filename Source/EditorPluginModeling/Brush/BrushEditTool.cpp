@@ -8,6 +8,8 @@
 #include <EditorFramework/Preferences/ScenePreferences.h>
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
 #include <EditorPluginModeling/Brush/EngineBrushOverlays.h>
+#include <EditorPluginModeling/Brush/ModelingPanel.h>
+#include <EditorUi/Runtime.h>
 #include <GuiFoundation/PropertyGrid/ManipulatorManager.h>
 #include <ToolsFoundation/Command/TreeCommands.h>
 
@@ -42,10 +44,12 @@ plVec3 plBrushToolSettings::SnapToGrid(const plVec3& vWorld)
 plBrushEditTool::plBrushEditTool()
 {
   m_DrawBoxGizmo.m_GizmoEvents.AddEventHandler(plMakeDelegate(&plBrushEditTool::GizmoEventHandler, this));
+  m_ToolContext.m_ExitRequested.AddEventHandler(plMakeDelegate(&plBrushEditTool::ExitRequestedHandler, this));
 }
 
 plBrushEditTool::~plBrushEditTool()
 {
+  m_ToolContext.m_ExitRequested.RemoveEventHandler(plMakeDelegate(&plBrushEditTool::ExitRequestedHandler, this));
   m_DrawBoxGizmo.m_GizmoEvents.RemoveEventHandler(plMakeDelegate(&plBrushEditTool::GizmoEventHandler, this));
 }
 
@@ -165,31 +169,53 @@ void plBrushEditTool::OnActiveChanged(bool bIsActive)
   if (bIsActive)
   {
     m_DrawBoxGizmo.UpdateStatusBarText(GetWindow());
-    CreateModeStrips();
+    CreateOverlays();
   }
   else
   {
     // leaving the tool ends any sub-object or pivot session; the next activation starts in draw mode
     m_ToolContext.SetPivotEdit(false).IgnoreResult();
     m_ToolContext.SetSubMode(plBrushSubMode::Object);
-    DestroyModeStrips();
+    DestroyOverlays();
   }
 }
 
-void plBrushEditTool::CreateModeStrips()
+void plBrushEditTool::RequestExit()
+{
+  // after the frame: the request comes from an overlay chip or the context's own input, which leaving would destroy
+  const plUuid documentGuid = GetDocument()->GetGuid();
+  plEditorUiRuntime::RunAfterFrame([documentGuid]()
+    {
+      plGameObjectDocument* pDocument = plDynamicCast<plGameObjectDocument*>(plDocumentManager::GetDocumentByGuid(documentGuid));
+      if (pDocument != nullptr && plDynamicCast<plBrushEditTool*>(pDocument->GetActiveEditTool()) != nullptr)
+        pDocument->SetActiveEditTool(nullptr);
+    });
+}
+
+void plBrushEditTool::ExitRequestedHandler(const plBrushToolContext& context)
+{
+  PL_IGNORE_UNUSED(context);
+  RequestExit();
+}
+
+void plBrushEditTool::CreateOverlays()
 {
   // recreated on every activation: the window's view set can change (single <-> quad view)
-  DestroyModeStrips();
+  DestroyOverlays();
+
+  plModelingPanel* pPanel = plModelingPanelManager::GetPanel(GetDocument());
+  if (pPanel == nullptr)
+    return;
 
   for (plEngineViewWidget* pView : GetWindow()->GetViewWidgets())
   {
-    m_ModeStrips.PushBack(PL_DEFAULT_NEW(plEngineBrushModeStrip, pView, &m_ToolContext));
+    m_Overlays.PushBack(PL_DEFAULT_NEW(plEngineModelingOverlay, pView, &m_ToolContext, pPanel));
   }
 }
 
-void plBrushEditTool::DestroyModeStrips()
+void plBrushEditTool::DestroyOverlays()
 {
-  m_ModeStrips.Clear();
+  m_Overlays.Clear();
 }
 
 void plBrushEditTool::GizmoEventHandler(const plGizmoEvent& e)

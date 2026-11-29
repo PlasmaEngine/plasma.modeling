@@ -2,8 +2,8 @@
 
 #include <EditorFramework/Assets/AssetCurator.h>
 #include <EditorFramework/Document/GameObjectDocument.h>
-#include <EditorFramework/EngineShell/DocumentContent.h>
-#include <EditorFramework/EngineShell/DocumentFrame.h>
+#include <EditorFramework/DocumentWindow/EngineDocumentWindow.h>
+#include <EditorFramework/DocumentWindow/EngineViewWidget.h>
 #include <EditorPluginModeling/Brush/BrushCommands.h>
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
 #include <EditorPluginModeling/Brush/BrushExport.h>
@@ -24,12 +24,8 @@
 
 namespace
 {
-  /// The panels that exist, so the plugin can unhook them from their documents when it unloads.
-  plDynamicArray<plModelingPanel*> s_Panels;
-
-  /// The panel in a scene's frame in the engine shell.
-  constexpr const char* s_szShellPanelId = "Modeling";
-  constexpr const char* s_szPanelIcon = ":/TypeIcons/plBrushEditTool.svg";
+  /// The panels of the open scenes.
+  plDynamicArray<plUniquePtr<plModelingPanel>> s_Panels;
 
   bool IsSceneDocument(const plDocument* pDocument)
   {
@@ -170,11 +166,74 @@ namespace
   }
 } // namespace
 
+// clang-format off
+PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plModelingOverlayPreferences, 1, plRTTIDefaultAllocator<plModelingOverlayPreferences>)
+{
+  PL_BEGIN_PROPERTIES
+  {
+    PL_MEMBER_PROPERTY("ObjectSection", m_iObjectSection)->AddAttributes(new plDefaultValueAttribute(0), new plHiddenAttribute()),
+    PL_MEMBER_PROPERTY("VertexSection", m_iVertexSection)->AddAttributes(new plDefaultValueAttribute(2), new plHiddenAttribute()),
+    PL_MEMBER_PROPERTY("EdgeSection", m_iEdgeSection)->AddAttributes(new plDefaultValueAttribute(2), new plHiddenAttribute()),
+    PL_MEMBER_PROPERTY("FaceSection", m_iFaceSection)->AddAttributes(new plDefaultValueAttribute(2), new plHiddenAttribute()),
+    PL_MEMBER_PROPERTY("SectionsShown", m_bSectionsShown)->AddAttributes(new plDefaultValueAttribute(true), new plHiddenAttribute()),
+  }
+  PL_END_PROPERTIES;
+}
+PL_END_DYNAMIC_REFLECTED_TYPE;
+// clang-format on
+
+plModelingOverlayPreferences::plModelingOverlayPreferences()
+  : plPreferences(Domain::Application, "Modeling Overlay")
+{
+}
+
+plInt32 plModelingOverlayPreferences::GetOpenSection(plInt32 iMode) const
+{
+  switch (iMode)
+  {
+    case plBrushSubMode::Vertex:
+      return m_iVertexSection;
+    case plBrushSubMode::Edge:
+      return m_iEdgeSection;
+    case plBrushSubMode::Face:
+      return m_iFaceSection;
+    default:
+      return m_iObjectSection;
+  }
+}
+
+void plModelingOverlayPreferences::SetOpenSection(plInt32 iMode, plInt32 iSection)
+{
+  switch (iMode)
+  {
+    case plBrushSubMode::Vertex:
+      m_iVertexSection = iSection;
+      break;
+    case plBrushSubMode::Edge:
+      m_iEdgeSection = iSection;
+      break;
+    case plBrushSubMode::Face:
+      m_iFaceSection = iSection;
+      break;
+    default:
+      m_iObjectSection = iSection;
+      break;
+  }
+
+  TriggerPreferencesChangedEvent();
+}
+
+void plModelingOverlayPreferences::SetSectionsShown(bool bShown)
+{
+  m_bSectionsShown = bShown;
+  TriggerPreferencesChangedEvent();
+}
+
+//////////////////////////////////////////////////////////////////////////
+
 plModelingPanel::plModelingPanel(plDocument* pDocument)
   : m_pDocument(pDocument)
 {
-  plModelingPanelManager::RegisterPanel(this);
-
   // the checked buttons are mode indicators, so they have to follow tool and keyboard state
   if (plGameObjectDocument* pGameDoc = plDynamicCast<plGameObjectDocument*>(m_pDocument))
   {
@@ -187,7 +246,6 @@ plModelingPanel::plModelingPanel(plDocument* pDocument)
   m_pDocument->GetObjectManager()->m_StructureEvents.AddEventHandler(plMakeDelegate(&plModelingPanel::StructureEventHandler, this));
   m_pDocument->GetObjectManager()->m_PropertyEvents.AddEventHandler(plMakeDelegate(&plModelingPanel::PropertyEventHandler, this));
   m_pDocument->GetSelectionManager()->m_Events.AddEventHandler(plMakeDelegate(&plModelingPanel::SelectionEventHandler, this));
-  m_DocumentManagerSubscription = plDocumentManager::s_Events.AddEventHandler(plMakeDelegate(&plModelingPanel::DocumentManagerEventHandler, this));
 
   SetCheckedMode(-1);
 
@@ -197,20 +255,15 @@ plModelingPanel::plModelingPanel(plDocument* pDocument)
   UpdateEnabledState();
   UpdateTextureFields();
   ScheduleHealthRefresh();
+
+  // the scene's views come and go with its window and layout, so the health chips follow them
+  m_Timers.Start(plTime::MakeFromMilliseconds(250), [this]()
+    { UpdateHealthChips(); }, true);
 }
 
 plModelingPanel::~plModelingPanel()
 {
   DetachFromDocument();
-  plDocumentManager::s_Events.RemoveEventHandler(m_DocumentManagerSubscription);
-  plModelingPanelManager::UnregisterPanel(this);
-}
-
-void plModelingPanel::DocumentManagerEventHandler(const plDocumentManager::Event& e)
-{
-  // the document goes before its frame destroys the view and with it the panel
-  if (e.m_Type == plDocumentManager::Event::Type::DocumentClosing && e.m_pDocument == m_pDocument)
-    DetachFromDocument();
 }
 
 void plModelingPanel::DetachFromDocument()
@@ -219,7 +272,13 @@ void plModelingPanel::DetachFromDocument()
     return;
 
   m_Timers.StopAll();
+  m_HealthChips.Clear();
   m_pFixup.Clear();
+
+  // the overlays can outlive the scene's panel by a frame (the edit tool goes after the document closes)
+  for (plEngineModelingView* pView : m_Views)
+    pView->DetachPanel();
+  m_Views.Clear();
 
   m_pDocument->GetSelectionManager()->m_Events.RemoveEventHandler(plMakeDelegate(&plModelingPanel::SelectionEventHandler, this));
   m_pDocument->GetObjectManager()->m_PropertyEvents.RemoveEventHandler(plMakeDelegate(&plModelingPanel::PropertyEventHandler, this));
@@ -237,10 +296,127 @@ void plModelingPanel::DetachFromDocument()
   m_pDocument = nullptr;
 }
 
+void plModelingPanel::AddView(plEngineModelingView* pView)
+{
+  m_Views.PushBack(pView);
+}
+
+void plModelingPanel::RemoveView(plEngineModelingView* pView)
+{
+  m_Views.RemoveAndCopy(pView);
+}
+
 void plModelingPanel::InvalidateView()
 {
-  if (m_pView != nullptr)
-    m_pView->Invalidate();
+  for (plEngineModelingView* pView : m_Views)
+    pView->Invalidate();
+
+  for (plUniquePtr<plEngineModelingHealthChip>& pChip : m_HealthChips)
+    pChip->Invalidate();
+}
+
+//////////////////////////////////////////////////////////////////////////
+// sections
+
+plModelingPanelContent::Section plModelingPanel::GetOpenSection(plInt32 iMode) const
+{
+  const plInt32 iSection = plPreferences::QueryPreferences<plModelingOverlayPreferences>()->GetOpenSection(iMode);
+  if (iSection < 0 || iSection >= static_cast<plInt32>(plModelingPanelContent::Section::Count))
+    return plModelingPanelContent::Section::Count;
+
+  const auto section = static_cast<plModelingPanelContent::Section>(iSection);
+  if (section == plModelingPanelContent::Section::Health)
+    return section;
+
+  // a section the mode does not offer opens the mode's default
+  for (plModelingPanelContent::Section offered : plModelingPanelContent::GetModeSections(iMode))
+  {
+    if (offered == section)
+      return section;
+  }
+
+  return plModelingPanelContent::GetDefaultSection(iMode);
+}
+
+bool plModelingPanel::GetSectionsShown() const
+{
+  return plPreferences::QueryPreferences<plModelingOverlayPreferences>()->GetSectionsShown();
+}
+
+void plModelingPanel::ToggleSection(plInt32 iMode, plModelingPanelContent::Section section)
+{
+  const bool bOpen = GetOpenSection(iMode) == section;
+  plPreferences::QueryPreferences<plModelingOverlayPreferences>()->SetOpenSection(iMode, bOpen ? -1 : static_cast<plInt32>(section));
+  InvalidateView();
+}
+
+void plModelingPanel::SetSectionsShown(bool bShown)
+{
+  plPreferences::QueryPreferences<plModelingOverlayPreferences>()->SetSectionsShown(bShown);
+  InvalidateView();
+}
+
+void plModelingPanel::OpenHealth()
+{
+  plGameObjectDocument* pGameDoc = plDynamicCast<plGameObjectDocument*>(m_pDocument);
+  if (pGameDoc == nullptr)
+    return;
+
+  pGameDoc->SetActiveEditTool(plGetStaticRTTI<plBrushEditTool>());
+
+  if (plBrushToolContext* pContext = GetBrushContext())
+  {
+    plModelingOverlayPreferences* pPreferences = plPreferences::QueryPreferences<plModelingOverlayPreferences>();
+    pPreferences->SetOpenSection(pContext->GetSubMode(), static_cast<plInt32>(plModelingPanelContent::Section::Health));
+    pPreferences->SetSectionsShown(true);
+  }
+
+  InvalidateView();
+}
+
+void plModelingPanel::LeaveTool()
+{
+  if (plGameObjectDocument* pGameDoc = plDynamicCast<plGameObjectDocument*>(m_pDocument))
+  {
+    if (plBrushEditTool* pTool = plDynamicCast<plBrushEditTool*>(pGameDoc->GetActiveEditTool()))
+      pTool->RequestExit();
+  }
+}
+
+void plModelingPanel::UpdateHealthChips()
+{
+  plGameObjectDocument* pGameDoc = plDynamicCast<plGameObjectDocument*>(m_pDocument);
+  const bool bShow = pGameDoc != nullptr && !m_HealthIssues.IsEmpty() && GetBrushContext() == nullptr;
+
+  plEngineDocumentWindow* pWindow = bShow ? dynamic_cast<plEngineDocumentWindow*>(plDocumentWindow::FindWindowByDocument(m_pDocument)) : nullptr;
+  if (pWindow == nullptr)
+  {
+    m_HealthChips.Clear();
+    return;
+  }
+
+  // one chip per view of the window; a view that went (single <-> quad layout) takes its chip with it
+  const auto views = pWindow->GetViewWidgets();
+
+  for (plUInt32 i = m_HealthChips.GetCount(); i > 0; --i)
+  {
+    bool bViewShown = false;
+    for (plEngineViewWidget* pView : views)
+      bViewShown |= m_HealthChips[i - 1]->GetView() == pView;
+
+    if (!bViewShown)
+      m_HealthChips.RemoveAtAndCopy(i - 1);
+  }
+
+  for (plEngineViewWidget* pView : views)
+  {
+    bool bHasChip = false;
+    for (const plUniquePtr<plEngineModelingHealthChip>& pChip : m_HealthChips)
+      bHasChip |= pChip->GetView() == pView;
+
+    if (!bHasChip)
+      m_HealthChips.PushBack(PL_DEFAULT_NEW(plEngineModelingHealthChip, pView, this));
+  }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -359,6 +535,9 @@ void plModelingPanel::GameObjectEventHandler(const plGameObjectEvent& e)
 
   UpdateEnabledState();
   UpdateTextureFields();
+
+  // the overlay takes the corner the health chip had, and gives it back
+  UpdateHealthChips();
 }
 
 void plModelingPanel::SelectionEventHandler(const plSelectionManagerEvent& e)
@@ -982,49 +1161,60 @@ void plModelingPanel::OnRefreshHealth()
 
 void plModelingPanelManager::Startup()
 {
-  plEditorUiDocumentContentProvider::RegisterExtraPanels(plGetStaticRTTI<plGameObjectDocument>(), &plModelingPanelManager::AddShellPanel);
+  plDocumentManager::s_Events.AddEventHandler(&plModelingPanelManager::DocumentManagerEventHandler);
+
+  // scenes that were open before the plugin loaded
+  for (plDocumentManager* pManager : plDocumentManager::GetAllDocumentManagers())
+  {
+    for (plDocument* pDocument : pManager->GetAllOpenDocuments())
+      AddPanel(pDocument);
+  }
 }
 
 void plModelingPanelManager::Shutdown()
 {
-  plEditorUiDocumentContentProvider::UnregisterExtraPanels(&plModelingPanelManager::AddShellPanel);
+  plDocumentManager::s_Events.RemoveEventHandler(&plModelingPanelManager::DocumentManagerEventHandler);
+  s_Panels.Clear();
+}
 
-  // the frames keep their views until they close; their panels must not hear from the documents any more
-  for (plModelingPanel* pPanel : s_Panels)
+plModelingPanel* plModelingPanelManager::GetPanel(const plDocument* pDocument)
+{
+  for (const plUniquePtr<plModelingPanel>& pPanel : s_Panels)
   {
-    pPanel->DetachFromDocument();
+    if (pPanel->GetSceneDocument() == pDocument)
+      return pPanel.Borrow();
+  }
+
+  return nullptr;
+}
+
+void plModelingPanelManager::DocumentManagerEventHandler(const plDocumentManager::Event& e)
+{
+  if (e.m_Type == plDocumentManager::Event::Type::DocumentOpened)
+  {
+    AddPanel(e.m_pDocument);
+    return;
+  }
+
+  if (e.m_Type != plDocumentManager::Event::Type::DocumentClosing)
+    return;
+
+  for (plUInt32 i = 0; i < s_Panels.GetCount(); ++i)
+  {
+    if (s_Panels[i]->GetSceneDocument() == e.m_pDocument)
+    {
+      s_Panels.RemoveAtAndCopy(i);
+      return;
+    }
   }
 }
 
-void plModelingPanelManager::RegisterPanel(plModelingPanel* pPanel)
+void plModelingPanelManager::AddPanel(plDocument* pDocument)
 {
-  s_Panels.PushBack(pPanel);
-}
-
-void plModelingPanelManager::UnregisterPanel(plModelingPanel* pPanel)
-{
-  s_Panels.RemoveAndCopy(pPanel);
-}
-
-void plModelingPanelManager::AddShellPanel(plEditorUiDocumentFrame& ref_frame)
-{
-  plDocument* pDocument = ref_frame.GetDocument();
-
-  // scene documents only
-  if (pDocument == nullptr || !IsSceneDocument(pDocument))
+  if (pDocument == nullptr || !IsSceneDocument(pDocument) || GetPanel(pDocument) != nullptr)
     return;
 
-  // the frame owns the view, the view owns the panel
-  plUniquePtr<plModelingPanel> pPanel = PL_DEFAULT_NEW(plModelingPanel, pDocument);
-  plEngineModelingView* pView = PL_DEFAULT_NEW(plEngineModelingView, std::move(pPanel));
-  if (ref_frame.AddContent({s_szShellPanelId, "Modeling"}, plUniquePtr<plEditorUiContent>(pView, plFoundation::GetDefaultAllocator())) == nullptr)
-    return;
-
-  // a tab beside the properties; the properties stay in front
-  plEditorUiDockManager& panels = ref_frame.GetPanels();
-  panels.SetPanelIcon(s_szShellPanelId, s_szPanelIcon);
-  panels.DockPanel(s_szShellPanelId, "Properties", plEditorUiDockSide::Tab);
-  panels.SetCurrentPanel("Properties");
+  s_Panels.PushBack(PL_DEFAULT_NEW(plModelingPanel, pDocument));
 }
 
 

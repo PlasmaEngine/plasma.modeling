@@ -130,6 +130,10 @@ public:
   static plEvent<const plBrushModeEvent&> s_ModeEvents;
   static plEvent<const plBrushSelectionEvent&> s_SelectionEvents;
 
+  /// \brief Broadcast when Esc is pressed in Object mode with nothing running: the last step of the Esc ladder (cancel the
+  /// operation, end pivot editing, back to Object mode, leave the tool).
+  plEvent<const plBrushToolContext&> m_ExitRequested;
+
   /// \brief The brush component being edited in a sub-object mode, or nullptr.
   const plDocumentObject* GetTargetBrush() const { return GetBrushObject(); }
 

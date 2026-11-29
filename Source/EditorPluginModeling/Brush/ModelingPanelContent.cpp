@@ -1,5 +1,6 @@
 #include <EditorPluginModeling/EditorPluginModelingPCH.h>
 
+#include <EditorPluginModeling/Brush/BrushToolContext.h>
 #include <EditorPluginModeling/Brush/ModelingPanelContent.h>
 #include <ModelingPlugin/Modeling/BrushGenerators.h>
 
@@ -133,6 +134,101 @@ const char* plModelingPanelContent::GetCommandIcon(plModelingCommand::Enum cmd)
     case Cmd::PivotToSelection: return "PivotSelection";
     default: return nullptr;
       // clang-format on
+  }
+}
+
+const char* plModelingPanelContent::GetSectionTitle(Section section)
+{
+  switch (section)
+  {
+    // clang-format off
+    case Section::Draw: return "Draw";
+    case Section::Select: return "Select";
+    case Section::Edit: return "Edit";
+    case Section::Csg: return "CSG";
+    case Section::Pivot: return "Pivot";
+    case Section::Texture: return "Texture";
+    case Section::Output: return "Output";
+    case Section::Health: return "Health";
+    default: return "";
+      // clang-format on
+  }
+}
+
+plArrayPtr<const plModelingPanelContent::Section> plModelingPanelContent::GetModeSections(plInt32 iMode)
+{
+  static const Section s_Object[] = {Section::Draw, Section::Csg, Section::Pivot, Section::Output};
+  static const Section s_VertexEdge[] = {Section::Select, Section::Edit};
+  static const Section s_Face[] = {Section::Select, Section::Edit, Section::Csg, Section::Texture};
+
+  switch (iMode)
+  {
+    case plBrushSubMode::Vertex:
+    case plBrushSubMode::Edge:
+      return s_VertexEdge;
+    case plBrushSubMode::Face:
+      return s_Face;
+    default:
+      return s_Object;
+  }
+}
+
+plModelingPanelContent::Section plModelingPanelContent::GetDefaultSection(plInt32 iMode)
+{
+  return iMode == plBrushSubMode::Object ? Section::Draw : Section::Edit;
+}
+
+plInt32 plModelingPanelContent::GetSectionGroup(Section section)
+{
+  switch (section)
+  {
+    case Section::Select:
+      return 0;
+    case Section::Edit:
+      return 1;
+    case Section::Csg:
+      return 2;
+    case Section::Pivot:
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+bool plModelingPanelContent::AppliesToMode(plModelingCommand::Enum cmd, plInt32 iMode)
+{
+  const bool bVertex = iMode == plBrushSubMode::Vertex;
+  const bool bEdge = iMode == plBrushSubMode::Edge;
+  const bool bFace = iMode == plBrushSubMode::Face;
+
+  switch (cmd)
+  {
+    case Cmd::SelectLoop:
+    case Cmd::SelectRing:
+    case Cmd::Bevel:
+    case Cmd::LoopCut:
+    case Cmd::FillHole:
+      return bEdge;
+
+    case Cmd::SelectSameMaterial:
+    case Cmd::Extrude:
+    case Cmd::Inset:
+    case Cmd::Bridge:
+    case Cmd::Flip:
+    case Cmd::Subdivide:
+    case Cmd::Detach:
+    case Cmd::Triangulate:
+    case Cmd::Flatten:
+      return bFace;
+
+    case Cmd::Weld:
+      return bVertex || bEdge;
+
+    case Cmd::Connect:
+      return bVertex;
+
+    default:
+      return true;
   }
 }
 
