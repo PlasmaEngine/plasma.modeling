@@ -44,7 +44,7 @@ namespace
     return false;
   }
 
-  const char* c_szNoFaces = "Select faces in face mode (3) to edit their texturing.";
+  const char* c_szNoFaces = "No faces selected.";
 
   /// What the texture tools need to know about one selected face, from the mesh as rendered.
   struct FaceInfo
@@ -770,7 +770,7 @@ void plModelingPanel::UpdateTextureFields()
 
   if (MaterialIgnoresMeshUVs(sMaterial.IsEmpty() ? plStringView(plBrushComponent::GetDefaultMaterialId()) : plStringView(sMaterial)))
   {
-    sInfo.Append("\nThis material projects its textures in world space, so these settings have no visible effect on it. Use a material with mesh UVs (for example one without 'Use World UV').");
+    sInfo.Append("\nThe material uses world UVs: these settings have no visible effect.");
   }
 
   m_sTextureInfo = sInfo;

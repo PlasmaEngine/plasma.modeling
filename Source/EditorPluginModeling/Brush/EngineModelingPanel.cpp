@@ -521,7 +521,7 @@ void plEngineModelingView::GatherModeChips(plDynamicArray<Chip>& out_chips) cons
   done.m_sName = "Mo.done";
   done.m_sLabel = "Done";
   done.m_sKey = plBrushActions::GetShortcutText(plModelingCommand::ModeObject);
-  done.m_sTooltip = "Leave the Brush tool. Esc cancels a running operation first, then ends pivot editing, then goes back to Object mode, then leaves.";
+  done.m_sTooltip = "Leave the Brush tool";
   done.m_bSeparatorBefore = true;
 }
 
@@ -737,8 +737,7 @@ float plEngineModelingView::BuildSection(plUiElement* pSection, Section section,
   switch (section)
   {
     case Section::Draw:
-      y = BuildShapeGrid(pSection, y);
-      y += BuildHint(pSection, plModelingPanelContent::GetDrawHint(), s_fSide, y, m_fContentWidth - 2 * s_fSide) + 8.0f;
+      y = BuildShapeGrid(pSection, y) + 4.0f;
       break;
 
     case Section::Select:
@@ -752,11 +751,7 @@ float plEngineModelingView::BuildSection(plUiElement* pSection, Section section,
       if (section == Section::Select)
         y = BuildSelectToggles(pSection, y);
 
-      // the Edit grid only lists the mode's operations, and their tooltips say how they work
-      if (section != Section::Edit)
-        y += BuildHint(pSection, plModelingPanelContent::GetCommandGroups()[uiGroup].m_szHint, s_fSide, y, m_fContentWidth - 2 * s_fSide);
-
-      y += 8.0f;
+      y += 4.0f;
       break;
     }
 
@@ -865,8 +860,8 @@ float plEngineModelingView::BuildSelectToggles(plUiElement* pSection, float y)
 {
   const float fWidth = m_fContentWidth - 2 * s_fSide;
 
-  y += BuildCheckBox(pSection, "Mo.through", "Select through (box selection includes hidden sides)", m_pPanel->GetSelectThrough(), s_fSide, y, fWidth) + 4.0f;
-  y += BuildCheckBox(pSection, "Mo.hidden", "Show hidden handles (boxes behind the brush stay visible)", m_pPanel->GetShowHiddenHandles(), s_fSide, y, fWidth) + 4.0f;
+  y += BuildCheckBox(pSection, "Mo.through", "Select through", m_pPanel->GetSelectThrough(), s_fSide, y, fWidth) + 4.0f;
+  y += BuildCheckBox(pSection, "Mo.hidden", "Show hidden handles", m_pPanel->GetShowHiddenHandles(), s_fSide, y, fWidth) + 4.0f;
 
   return y + 2.0f;
 }
@@ -1045,7 +1040,7 @@ float plEngineModelingView::BuildTexture(plUiElement* pSection, float y)
     y += ControlHeight + fRowGap;
   }
 
-  y += BuildCheckBox(pSection, "Mo.tex.hard", "Hard edges (never smoothed)", settings.m_bHardEdges, fFieldX, y + 3.0f, fFieldWidth) + 3.0f;
+  y += BuildCheckBox(pSection, "Mo.tex.hard", "Hard edges", settings.m_bHardEdges, fFieldX, y + 3.0f, fFieldWidth) + 3.0f;
   y += 8.0f;
 
   y += BuildHint(pSection, m_pPanel->GetTextureInfo(), s_fSide, y, m_fContentWidth - 2 * s_fSide);
@@ -1095,10 +1090,8 @@ float plEngineModelingView::BuildOutput(plUiElement* pSection, float y)
     SetToolTip(GetSurface()->GetBlackboard(), sName, outputs[i].m_szTooltip);
   }
 
-  y += outputs.GetCount() * ControlHeight + (outputs.GetCount() - 1) * fGap + 8.0f;
-
-  y += BuildHint(pSection, plModelingPanelContent::GetOutputHint(), s_fSide, y, m_fContentWidth - 2 * s_fSide);
-  return y + 8.0f;
+  y += outputs.GetCount() * ControlHeight + (outputs.GetCount() - 1) * fGap;
+  return y + 10.0f;
 }
 
 float plEngineModelingView::BuildHealth(plUiElement* pSection, float y)

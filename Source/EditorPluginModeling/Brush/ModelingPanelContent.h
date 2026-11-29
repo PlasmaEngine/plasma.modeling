@@ -15,12 +15,11 @@ namespace plModelingPanelContent
     const char* m_szIcon;
   };
 
-  /// A section of command buttons: its title, its commands in grid order and the hint under them.
+  /// A section of command buttons: its title and its commands in grid order.
   struct CommandGroup
   {
     const char* m_szTitle;
     plArrayPtr<const plModelingCommand::Enum> m_Commands;
-    const char* m_szHint;
   };
 
   /// A justify button of the Texture section.
@@ -72,7 +71,6 @@ namespace plModelingPanelContent
   PL_EDITORPLUGINMODELING_DLL bool AppliesToMode(plModelingCommand::Enum cmd, plInt32 iMode);
 
   PL_EDITORPLUGINMODELING_DLL plArrayPtr<const Shape> GetShapes();
-  PL_EDITORPLUGINMODELING_DLL const char* GetDrawHint();
 
   /// Select, Edit, CSG and Pivot, in panel order.
   PL_EDITORPLUGINMODELING_DLL plArrayPtr<const CommandGroup> GetCommandGroups();
@@ -80,7 +78,6 @@ namespace plModelingPanelContent
   PL_EDITORPLUGINMODELING_DLL plArrayPtr<const JustifyMode> GetJustifyModes();
 
   PL_EDITORPLUGINMODELING_DLL plArrayPtr<const Output> GetOutputs();
-  PL_EDITORPLUGINMODELING_DLL const char* GetOutputHint();
 
   /// The base name of a command's panel icon, or nullptr. The Qt panel shows ":/ModelingIcons/Tools/<name>.svg", the
   /// engine UI the line icon ":/ModelingIcons/Line/<name>.svg".

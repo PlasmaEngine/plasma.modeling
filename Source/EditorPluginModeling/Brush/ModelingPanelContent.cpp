@@ -32,15 +32,10 @@ namespace
   const Cmd::Enum c_PivotCommands[] = {Cmd::EditPivot, Cmd::PivotToCenter, Cmd::PivotToBottom, Cmd::PivotToSelection};
 
   const plModelingPanelContent::CommandGroup c_Groups[] = {
-    {"Select", c_SelectCommands, "Drag a box in the viewport to select. Shift adds, Ctrl removes."},
-    {"Edit", c_EditCommands,
-      "Faces: extrude, inset, bridge, flip, subdivide, detach. Edges: bevel, loop cut, fill hole. Vertices: weld, connect. "
-      "Extrude, inset, bevel and loop cut follow the mouse: type a value, Enter applies, Esc cancels."},
-    {"CSG", c_CsgCommands,
-      "Make Cutter turns a brush into a cutter: it cuts live, so moving or resizing it moves the opening, and turning it back restores the brush. "
-      "A cutter through the walls of inside-out brushes (rooms) opens a passage between them. A cutter must be convex; the brush it cuts can be any closed shape. "
-      "Cutters only cut brushes in their own brush group. Bake Cuts makes a cut permanent and deletes the cutter."},
-    {"Pivot", c_PivotCommands, "The pivot is the brush's origin: it moves, the geometry stays. Edit Pivot shows a gizmo for it; hold Ctrl while dragging to snap it to vertices or the grid."},
+    {"Select", c_SelectCommands},
+    {"Edit", c_EditCommands},
+    {"CSG", c_CsgCommands},
+    {"Pivot", c_PivotCommands},
   };
 
   const plModelingPanelContent::JustifyMode c_Justify[] = {
@@ -65,11 +60,6 @@ plArrayPtr<const plModelingPanelContent::Shape> plModelingPanelContent::GetShape
   return c_Shapes;
 }
 
-const char* plModelingPanelContent::GetDrawHint()
-{
-  return "Click a shape, then hold Ctrl and drag on the grid. New brushes go into the selected brush group.";
-}
-
 plArrayPtr<const plModelingPanelContent::CommandGroup> plModelingPanelContent::GetCommandGroups()
 {
   return c_Groups;
@@ -83,11 +73,6 @@ plArrayPtr<const plModelingPanelContent::JustifyMode> plModelingPanelContent::Ge
 plArrayPtr<const plModelingPanelContent::Output> plModelingPanelContent::GetOutputs()
 {
   return c_Outputs;
-}
-
-const char* plModelingPanelContent::GetOutputHint()
-{
-  return "Collision, navmesh, occluder and export merging are per brush, in Properties. At scene export, cutters are baked in and static brushes of a brush group merge into one mesh per material.";
 }
 
 const char* plModelingPanelContent::GetCommandIcon(plModelingCommand::Enum cmd)
