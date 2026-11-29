@@ -459,28 +459,6 @@ void plEngineModelingView::GatherModeChips(plDynamicArray<Chip>& out_chips) cons
       chip.m_sKey = sKey;
   }
 
-  // Face mode only: what a click takes, the whole face as rendered or one polygon of the mesh
-  if (iMode == plBrushSubMode::Face)
-  {
-    const plString sKey = plBrushActions::GetShortcutText(plModelingCommand::ToggleFaceGranularity);
-    plStringBuilder sKeyHint;
-    if (!sKey.IsEmpty())
-      sKeyHint.SetFormat(" ({} switches)", sKey);
-
-    Chip& csg = out_chips.ExpandAndGetRef();
-    csg.m_sName = Name("faces", plBrushFaceGranularity::Surface);
-    csg.m_sLabel = "CSG";
-    csg.m_sTooltip = plStringBuilder("CSG faces: a click selects a whole face as rendered, all its cut pieces and cut faces included", sKeyHint);
-    csg.m_bActive = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Surface;
-    csg.m_bSeparatorBefore = true;
-
-    Chip& mesh = out_chips.ExpandAndGetRef();
-    mesh.m_sName = Name("faces", plBrushFaceGranularity::Polygon);
-    mesh.m_sLabel = "Mesh";
-    mesh.m_sTooltip = plStringBuilder("Mesh faces: a click selects one polygon of the brush's own mesh", sKeyHint);
-    mesh.m_bActive = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
-  }
-
   // the step is the editor's translation snap, so it follows the toolbar's snap setting
   {
     plStringBuilder sTooltip;
@@ -863,6 +841,13 @@ float plEngineModelingView::BuildSelectToggles(plUiElement* pSection, float y)
   y += BuildCheckBox(pSection, "Mo.through", "Select through", m_pPanel->GetSelectThrough(), s_fSide, y, fWidth) + 4.0f;
   y += BuildCheckBox(pSection, "Mo.hidden", "Show hidden handles", m_pPanel->GetShowHiddenHandles(), s_fSide, y, fWidth) + 4.0f;
 
+  // Face mode: what a click takes, the whole face as rendered (CSG faces) or one polygon of the brush's own mesh
+  if (GetMode() == plBrushSubMode::Face)
+  {
+    const bool bMesh = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
+    y += BuildCheckBox(pSection, "Mo.meshfaces", "Pick mesh faces", bMesh, s_fSide, y, fWidth) + 4.0f;
+  }
+
   return y + 2.0f;
 }
 
@@ -1195,9 +1180,10 @@ void plEngineModelingView::OnUiEvent(const plMsgUiEvent& event)
     return;
   }
 
-  if (ParseIndex(sId, "Mo.faces.", uiIndex) && uiIndex < 2)
+  if (sId == "Mo.meshfaces")
   {
-    m_pPanel->SetFaceGranularity(static_cast<plInt32>(uiIndex));
+    const bool bMesh = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
+    m_pPanel->SetFaceGranularity(bMesh ? plBrushFaceGranularity::Surface : plBrushFaceGranularity::Polygon);
     return;
   }
 

@@ -12,24 +12,23 @@ class plEngineViewWidget;
 class plEngineModelingView;
 class plModelingPanel;
 
-/// \brief The marking menu, drawn by the engine UI as wedges around the cursor (W5-D11): Face Mode, Extrude, Object
-/// Mode, Clip, Edge Mode, Bevel, Vertex Mode and Loop Cut, clockwise from the top, each with its current key; the
-/// current mode has the accent edge. It shows in a popup window of the engine shell, shaped to its wedges and labels, so
-/// the view shows between them.
+/// \brief The marking menu (ModelingMarkingMenu.cpp): every modeling tool, reached from a ring of eight around the
+/// cursor and a list under it, with sub-menus. The ring follows the sub-mode: its most used tools, Modes at the bottom
+/// and, in the sub-object modes, Select at the bottom left. The list holds the rest, the CSG, Pivot, Texture and Output
+/// sub-menus, the toggles, Health and Leave Brush Tool. Tools that cannot run right now are dimmed. It shows in a popup
+/// window of the engine shell, shaped to its wedges, plates and list, so the view shows between them.
 ///
-/// Moving toward an item highlights it. A press picks the highlighted item, and so does releasing the key that opened
-/// the menu after moving toward an item; a press near the centre, Esc or the menu key again close it.
+/// Resting on a sub-menu item or moving past its label opens it at the cursor. Releasing the menu key over an item picks
+/// it; a tap leaves the menu open for clicks. A press in the centre or Esc goes back a level, the menu key again or a
+/// press beside the menu closes it.
 namespace plModelingEngineUi
 {
-  /// \brief Opens the marking menu at the cursor. Picking an item runs its command on the document. False when there
-  /// is no engine window.
+  /// \brief Opens the marking menu at the cursor. Picking an item runs it on the document's modeling panel. False when
+  /// there is no engine window.
   PL_EDITORPLUGINMODELING_DLL bool ShowShellMarkingMenu(plDocument* pDocument, plBrushSubMode::Enum currentMode);
 
   /// Whether the marking menu is open.
   PL_EDITORPLUGINMODELING_DLL bool IsShellMarkingMenuOpen();
-
-  /// The items of the marking menu.
-  constexpr plUInt32 MarkingMenuItemCount = 8;
 } // namespace plModelingEngineUi
 
 /// \brief Puts the modeling overlay (plEngineModelingView) in a view's top-left corner while the Brush tool is active.
