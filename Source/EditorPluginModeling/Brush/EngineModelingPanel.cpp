@@ -752,7 +752,11 @@ float plEngineModelingView::BuildSection(plUiElement* pSection, Section section,
       if (section == Section::Select)
         y = BuildSelectToggles(pSection, y);
 
-      y += BuildHint(pSection, plModelingPanelContent::GetCommandGroups()[uiGroup].m_szHint, s_fSide, y, m_fContentWidth - 2 * s_fSide) + 8.0f;
+      // the Edit grid only lists the mode's operations, and their tooltips say how they work
+      if (section != Section::Edit)
+        y += BuildHint(pSection, plModelingPanelContent::GetCommandGroups()[uiGroup].m_szHint, s_fSide, y, m_fContentWidth - 2 * s_fSide);
+
+      y += 8.0f;
       break;
     }
 
