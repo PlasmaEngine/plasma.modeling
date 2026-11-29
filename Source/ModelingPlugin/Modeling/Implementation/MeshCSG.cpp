@@ -36,7 +36,7 @@ namespace
     return (static_cast<plUInt64>(uiHigh) << 32) | uiLow;
   }
 
-  plUInt64 MakePositionKey(const plVec3& v)
+  plUInt64 MakeCsgPositionKey(const plVec3& v)
   {
     const plInt64 key[3] = {
       static_cast<plInt64>(plMath::Round(v.x * 10000.0f)),
@@ -394,7 +394,7 @@ void plMeshCSG::ClipByPlane(const plEditableMesh& in, const plPlane& plane, bool
 
         for (plUInt32& uiVertex : capSegments)
         {
-          const plUInt64 uiKey = MakePositionKey(out.m_Vertices[uiVertex]);
+          const plUInt64 uiKey = MakeCsgPositionKey(out.m_Vertices[uiVertex]);
           plUInt32 uiCanonical = 0;
 
           if (canonical.TryGetValue(uiKey, uiCanonical))
@@ -1195,7 +1195,7 @@ namespace
   private:
     plUInt32 GetVertex(const plVec3& vPos)
     {
-      const plUInt64 uiKey = MakePositionKey(vPos);
+      const plUInt64 uiKey = MakeCsgPositionKey(vPos);
       plUInt32 uiVertex = 0;
 
       if (!m_Welded.TryGetValue(uiKey, uiVertex))
