@@ -36,7 +36,7 @@ namespace
     {"Modeling.Mode.Vertex", "Vertex Mode", "1"},
     {"Modeling.Mode.Edge", "Edge Mode", "2"},
     {"Modeling.Mode.Face", "Face Mode", "3"},
-    {"Modeling.MarkingMenu", "Marking Menu", "Tab"},
+    {"Modeling.MarkingMenu", "Marking Menu", "Space"},
     {"Modeling.Grab", "Grab", "G"},
     {"Modeling.Scale", "Scale", "S"},
     {"Modeling.Extrude", "Extrude", "Shift+E"},
@@ -145,7 +145,8 @@ void plBrushActions::RegisterActions()
 
   RegisterAll<0>(s_hCommands);
 
-  // the toolbar button has no key of its own: Tab stays with the Brush tool, which claims it only while active
+  // the button action has no key of its own: Space stays with the Brush tool, which claims it only while active. It is
+  // not on the toolbar; the MCP tools and the shortcut editor can still reach it.
   s_hMarkingMenuButton = plActionManager::RegisterAction(plActionDescriptor(
     plActionType::Action, plActionScope::Document, "Modeling.MarkingMenu.Button", "Modeling", "", &CreateModelingAction<plModelingCommand::MarkingMenu>));
 }
@@ -186,9 +187,6 @@ void plBrushActions::MapActions()
     if (plActionMap* pMap = plActionMapManager::GetActionMap(szMapping))
     {
       pMap->MapAction(s_hBrushTool, "GizmoCategory", 5.5f);
-
-      // opens the marking menu over the view, as its key does
-      pMap->MapAction(s_hMarkingMenuButton, "GizmoCategory", 5.6f);
     }
     else
     {

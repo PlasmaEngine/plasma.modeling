@@ -14,16 +14,34 @@
 
 namespace
 {
-  constexpr float s_fSide = 10.0f;             ///< left and right padding of the sections
-  constexpr float s_fHeaderHeight = 24.0f;     ///< a section header
+  using Section = plModelingPanelContent::Section;
+
+  // chip rows
+  constexpr float s_fPillPadding = 3.0f; ///< 1 px border and 2 px padding
+  constexpr float s_fChipHeight = 24.0f;
+  constexpr float s_fPillHeight = s_fChipHeight + 2 * s_fPillPadding;
+  constexpr float s_fChipGap = 2.0f;
+  constexpr float s_fSeparatorWidth = 9.0f;
+  constexpr float s_fKeyHeight = 16.0f;
+  constexpr float s_fRowGap = 4.0f;
+  constexpr float s_fInfoHeight = 20.0f;
+  constexpr plUInt32 s_uiChipFontSize = plEditorUi::FontSize - 1;
+  constexpr plUInt32 s_uiKeyFontSize = plEditorUi::MinFontSize;
+  constexpr plUInt32 s_uiInfoFontSize = plEditorUi::FontSize - 2;
+
+  // plates
+  constexpr float s_fPlateWidth = 284.0f;      ///< wide enough for the texture form
+  constexpr float s_fPlateTitleHeight = 22.0f; ///< the open section's title
+  constexpr float s_fSide = 10.0f;             ///< left and right padding inside a plate
   constexpr float s_fGridButtonWidth = 32.0f;  ///< an icon button of a grid
   constexpr float s_fGridButtonHeight = 28.0f;
   constexpr float s_fGridGap = 4.0f;
   constexpr float s_fHintLine = 16.0f;         ///< line height of hints and labels
   constexpr float s_fScrollbarSpace = 6.0f;    ///< kept free for the scroll bar on the right
-  constexpr float s_fLabelWidth = 80.0f;       ///< the label column of the Texture section
+  constexpr float s_fLabelWidth = 70.0f;       ///< the label column of the Texture section
   constexpr float s_fNumberWidth = 96.0f;      ///< a number field, narrower when two do not fit
   constexpr float s_fDisabledOpacity = 0.45f;
+  constexpr float s_fMinPlateHeight = 80.0f;
   constexpr plUInt32 s_uiLabelSize = plEditorUi::FontSize - 1;
   constexpr plUInt32 s_uiHintSize = plEditorUi::FontSize - 2;
   constexpr plUInt32 s_uiTagSize = plEditorUi::MinFontSize;
@@ -169,7 +187,7 @@ namespace
     return pText;
   }
 
-  /// A borderless button with no plate of its own: rows, headers and check boxes.
+  /// A borderless button with no plate of its own: rows and check boxes.
   plUiButton* AddGhostButton(plUiElement* pParent, plStringView sName, float x, float y, float fWidth, float fHeight)
   {
     plUiButton* pButton = plEditorUi::Button(pParent, {}, sName);
@@ -209,40 +227,160 @@ namespace
   {
     return plMath::Ceil(plEditorUi::MeasureText(sLabel, s_uiLabelSize)) + 20.0f;
   }
+
+  float KeyWidth(plStringView sKey)
+  {
+    return plMath::Ceil(plEditorUi::MeasureCodeText(sKey, s_uiKeyFontSize)) + 10.0f;
+  }
+
+  /// A compact key cap inside a chip: a plate with a 2 px bottom edge and the key in the code face.
+  void BuildKeyCap(plUiElement* pParent, plStringView sKey, float x, float y)
+  {
+    using namespace plEditorUi;
+
+    const float fWidth = KeyWidth(sKey);
+
+    plUiPanel* pEdge = Panel(pParent);
+    Place(pEdge, x, y, fWidth, s_fKeyHeight);
+    pEdge->m_Color = Border();
+    pEdge->m_vCornerRadius = plVec4(3);
+
+    plUiPanel* pFace = Panel(pEdge);
+    Place(pFace, 1.0f, 1.0f, fWidth - 2.0f, s_fKeyHeight - 3.0f);
+    pFace->m_Color = plEditorUi::Surface();
+    pFace->m_vCornerRadius = plVec4(2);
+
+    plUiText* pText = Text(pEdge, sKey);
+    Place(pText, 0.0f, 0.0f, fWidth, s_fKeyHeight - 1.0f);
+    pText->m_hFont = GetCodeFont();
+    pText->m_uiFontSize = s_uiKeyFontSize;
+    pText->m_Color = Dim();
+    pText->m_HAlign = plUiTextHAlign::Center;
+  }
 } // namespace
 
-plEngineModelingView::plEngineModelingView(plUniquePtr<plModelingPanel>&& pPanel)
-  : plEditorUiContent("Modeling.Panel")
-  , m_pPanel(std::move(pPanel))
+/// One chip of a row: its label, the key shown as a key cap and the tooltip.
+struct plEngineModelingView::Chip
 {
-  for (bool& bOpen : m_SectionOpen)
-    bOpen = true;
+  plString m_sName;
+  plString m_sLabel;
+  plString m_sKey;
+  plString m_sTooltip;
+  bool m_bActive = false;
+  bool m_bSeparatorBefore = false;
+  plColorGammaUB m_LabelColor = plColorGammaUB(0, 0, 0, 0); ///< alpha 0: the usual text colour
 
-  // Output starts collapsed
-  m_SectionOpen[Output] = false;
+  float GetWidth() const
+  {
+    const float fLabel = plMath::Ceil(plEditorUi::MeasureText(m_sLabel, s_uiChipFontSize));
+    return 8.0f + fLabel + (m_sKey.IsEmpty() ? 0.0f : 6.0f + KeyWidth(m_sKey)) + 8.0f;
+  }
 
-  m_pPanel->SetView(this);
+  /// A borderless button; the active one sits on the selection fill with a 2 px accent bottom edge.
+  void Build(plUiElement* pParent, float x, plBlackboard& ref_board) const
+  {
+    using namespace plEditorUi;
+
+    const float fWidth = GetWidth();
+
+    plUiButton* pButton = Button(pParent, {}, m_sName);
+    pButton->ClearChildren();
+    Place(pButton, x, s_fPillPadding, fWidth, s_fChipHeight);
+    pButton->m_Color = m_bActive ? Selection() : plColorGammaUB(0, 0, 0, 0);
+    pButton->m_HoverColor = m_bActive ? Selection() : Raised();
+    pButton->m_PressedColor = pButton->m_HoverColor;
+    pButton->m_vCornerRadius = plVec4(4);
+    pButton->m_hStyle = GetGhostStyle();
+
+    if (m_bActive)
+    {
+      plUiPanel* pEdge = Panel(pButton);
+      Place(pEdge, 2.0f, s_fChipHeight - 2.0f, fWidth - 4.0f, 2.0f);
+      pEdge->m_Color = Accent();
+    }
+
+    const float fLabel = plMath::Ceil(MeasureText(m_sLabel, s_uiChipFontSize));
+    plUiText* pText = Text(pButton, m_sLabel);
+    Place(pText, 8.0f, 0.0f, fLabel + 2.0f, s_fChipHeight);
+    pText->m_uiFontSize = s_uiChipFontSize;
+    pText->m_Color = m_LabelColor.a != 0 ? m_LabelColor : (m_bActive ? Foreground() : Muted());
+
+    if (!m_sKey.IsEmpty())
+      BuildKeyCap(pButton, m_sKey, 8.0f + fLabel + 6.0f, (s_fChipHeight - s_fKeyHeight) * 0.5f);
+
+    SetToolTip(ref_board, m_sName, m_sTooltip);
+  }
+};
+
+plEngineModelingView::plEngineModelingView(plModelingPanel* pPanel, plBrushToolContext* pContext)
+  : plEditorUiContent("Modeling.Overlay")
+  , m_pPanel(pPanel)
+  , m_pContext(pContext)
+{
+  m_pPanel->AddView(this);
 }
 
 plEngineModelingView::~plEngineModelingView()
 {
-  m_pPanel->SetView(nullptr);
+  if (m_pPanel != nullptr)
+    m_pPanel->RemoveView(this);
 }
 
-void plEngineModelingView::SetSectionOpen(Section section, bool bOpen)
+void plEngineModelingView::DetachPanel()
 {
-  m_SectionOpen[section] = bOpen;
+  m_pPanel = nullptr;
   m_bRebuild = true;
+}
+
+void plEngineModelingView::SetCompact(bool bCompact)
+{
+  if (m_bCompact == bCompact)
+    return;
+
+  m_bCompact = bCompact;
+  m_bRebuild = true;
+}
+
+void plEngineModelingView::SetAvailableSize(const plVec2& vSize)
+{
+  m_vAvailable = plVec2(plMath::Max(vSize.x, 240.0f), plMath::Max(vSize.y, 120.0f));
+}
+
+plInt32 plEngineModelingView::GetMode() const
+{
+  return static_cast<plInt32>(m_pContext->GetSubMode());
+}
+
+plModelingPanelContent::Section plEngineModelingView::GetOpenSection() const
+{
+  return m_pPanel != nullptr ? m_pPanel->GetOpenSection(GetMode()) : Section::Count;
 }
 
 // Document.
 
 void plEngineModelingView::OnUiUpdate()
 {
-  if (m_bRebuild || GetSurface()->GetLogicalSize().x != m_fBuiltWidth)
+  if (!IsReady())
+    return;
+
+  // the info line follows the tool's live measurements; the rows wrap anew when the view is resized
+  const bool bSizeChanged = (m_vAvailable - m_vBuiltAvailable).GetLength() > 0.5f;
+  if (m_bRebuild || bSizeChanged || m_pContext->GetInfoText() != m_sBuiltInfo)
     BuildDocument();
 
   CommitFocusedFieldOnFocusChange();
+
+  // a texture field being edited takes the keys from the view; leaving it or Enter gives them back
+  if (m_iFocusedField < 0)
+    m_bReleasingKeys = false;
+
+  const bool bWantsKeys = m_iFocusedField >= 0 && !m_bReleasingKeys;
+  if (bWantsKeys != m_bHoldsKeys)
+  {
+    m_bHoldsKeys = bWantsKeys;
+    if (m_OnHoldKeys.IsValid())
+      m_OnHoldKeys(bWantsKeys);
+  }
 }
 
 void plEngineModelingView::BuildDocument()
@@ -250,146 +388,368 @@ void plEngineModelingView::BuildDocument()
   using namespace plEditorUi;
 
   m_bRebuild = false;
-  m_fBuiltWidth = GetSurface()->GetLogicalSize().x;
-  m_fContentWidth = plMath::Max(m_fBuiltWidth - s_fScrollbarSpace, 220.0f);
+  m_vBuiltAvailable = m_vAvailable;
+  m_sBuiltInfo = m_pContext->GetInfoText();
+  m_fContentWidth = s_fPlateWidth - s_fScrollbarSpace;
 
-  // a rebuild keeps the keyboard focus where it was (a number field being edited, a grid button)
+  // a rebuild keeps the keyboard focus where it was (a number field being edited)
   const plString sFocused = GetSurface()->GetCanvas().GetFocusedElementName();
 
   GetSurface()->GetBlackboard().SetEntryValue(s_szDisabled, true);
 
   plUiPanel* pRoot = Panel();
-  pRoot->m_Color = plEditorUi::Surface();
+  pRoot->m_Color = plColorGammaUB(0, 0, 0, 0);
 
-  plUiScrollView* pScroll = PL_DEFAULT_NEW(plUiScrollView);
-  pRoot->m_Children.PushBack(pScroll);
-  Fill(pScroll);
-  pScroll->m_sName = "Modeling.Sections";
-  pScroll->m_Color = plColorGammaUB(0, 0, 0, 0);
-  pScroll->m_fSpacing = 0.0f;
-  pScroll->m_vPadding = plVec4(0, 2, 0, 8);
+  plHybridArray<plRectFloat, 8> cover;
+  float fWidth = 0.0f;
+  float y = 0.0f;
 
-  if (m_pPanel->GetSceneDocument() != nullptr)
+  if (m_pPanel != nullptr && m_pPanel->GetSceneDocument() != nullptr)
   {
-    BuildSection(pScroll, Mode, "Mode");
-    BuildSection(pScroll, Draw, "Draw");
+    plHybridArray<Chip, 16> modeChips;
+    GatherModeChips(modeChips);
+    y = BuildChipRows(pRoot, modeChips, y, cover, fWidth);
 
-    const auto groups = plModelingPanelContent::GetCommandGroups();
-    for (plUInt32 i = 0; i < groups.GetCount(); ++i)
-      BuildSection(pScroll, static_cast<Section>(Select + i), groups[i].m_szTitle);
+    if (!m_bCompact && m_pPanel->GetSectionsShown())
+    {
+      plHybridArray<Chip, 16> sectionChips;
+      GatherSectionChips(sectionChips);
+      y = BuildChipRows(pRoot, sectionChips, y + s_fRowGap, cover, fWidth);
+    }
 
-    BuildSection(pScroll, Texture, "Texture");
-    BuildSection(pScroll, Output, "Output");
-    BuildSection(pScroll, Health, "Health");
+    if (!m_sBuiltInfo.IsEmpty())
+      y = BuildInfo(pRoot, y + s_fRowGap, cover, fWidth);
+
+    if (!m_bCompact && m_pPanel->GetSectionsShown() && GetOpenSection() != Section::Count)
+      y = BuildPlate(pRoot, y + s_fRowGap, cover, fWidth);
   }
 
   SetDocument(Finish(pRoot));
 
   if (!sFocused.IsEmpty())
     GetSurface()->GetCanvas().FocusElement(sFocused, GetSurface()->GetLogicalSize());
+
+  if (m_OnLayout.IsValid())
+    m_OnLayout(plVec2(fWidth, y), cover);
 }
 
-float plEngineModelingView::BuildSection(plUiElement* pScroll, Section section, const char* szTitle)
+void plEngineModelingView::GatherModeChips(plDynamicArray<Chip>& out_chips) const
 {
-  plUiPanel* pSection = plEditorUi::Panel(pScroll);
-  pSection->m_Color = plColorGammaUB(0, 0, 0, 0);
+  const plModelingCommand::Enum modeCommands[] = {plModelingCommand::ModeObject, plModelingCommand::ModeVertex, plModelingCommand::ModeEdge, plModelingCommand::ModeFace};
+  const char* szLabels[] = {"Object", "Vertex", "Edge", "Face"};
+  const char* szHints[] = {"Draw and place brushes", "Edit vertices", "Edit edges", "Edit faces"};
+  const plInt32 iMode = GetMode();
 
-  float y = BuildHeader(pSection, section, szTitle);
-
-  if (m_SectionOpen[section])
+  // the chips show the keys as currently bound in the shortcut editor
+  for (plUInt32 i = 0; i < 4; ++i)
   {
-    switch (section)
-    {
-      case Mode:
-        y = BuildModeButtons(pSection, y);
-        break;
+    Chip& chip = out_chips.ExpandAndGetRef();
+    chip.m_sName = Name("mode", i);
+    chip.m_sLabel = szLabels[i];
+    chip.m_bActive = iMode == static_cast<plInt32>(i);
 
-      case Draw:
-        y = BuildShapeGrid(pSection, y);
-        y += BuildHint(pSection, plModelingPanelContent::GetDrawHint(), s_fSide, y, m_fContentWidth - 2 * s_fSide) + 8.0f;
-        break;
+    const plString sKey = plBrushActions::GetShortcutText(modeCommands[i]);
+    plStringBuilder sTooltip = szHints[i];
+    if (!sKey.IsEmpty())
+      sTooltip.AppendFormat(" ({})", sKey);
+    chip.m_sTooltip = sTooltip;
 
-      case Select:
-      case Edit:
-      case Csg:
-      case Pivot:
-      {
-        const plUInt32 uiGroup = section - Select;
-        y = BuildCommandGrid(pSection, uiGroup, y);
-
-        if (section == Select)
-          y = BuildSelectToggles(pSection, y);
-
-        y += BuildHint(pSection, plModelingPanelContent::GetCommandGroups()[uiGroup].m_szHint, s_fSide, y, m_fContentWidth - 2 * s_fSide) + 8.0f;
-        break;
-      }
-
-      case Texture:
-        y = m_pPanel->HasTextureSelection() ? BuildTexture(pSection, y) : BuildTextureEmpty(pSection, y);
-        break;
-
-      case Output:
-        y = BuildOutput(pSection, y);
-        break;
-
-      case Health:
-        y = BuildHealth(pSection, y);
-        break;
-
-      default:
-        break;
-    }
+    // Object's key (Esc) is on the Done chip
+    if (i != 0)
+      chip.m_sKey = sKey;
   }
 
-  // inside the scroll view the height is the section's preferred size
-  pSection->m_vOffsets.w = y;
+  // the step is the editor's translation snap, so it follows the toolbar's snap setting
+  {
+    plStringBuilder sTooltip;
+    sTooltip.SetFormat("Snap to the grid in {} m steps: drawing, moves, extrude, pivot, clip", plArgF(plBrushToolSettings::GetGridStep(), 3));
+
+    const plString sKey = plBrushActions::GetShortcutText(plModelingCommand::ToggleGridSnap);
+    if (!sKey.IsEmpty())
+      sTooltip.AppendFormat(" ({})", sKey);
+
+    Chip& snap = out_chips.ExpandAndGetRef();
+    snap.m_sName = "Mo.grid";
+    snap.m_sLabel = "Snap";
+    snap.m_sTooltip = sTooltip;
+    snap.m_bActive = plBrushToolSettings::GetSnapToGrid();
+    snap.m_bSeparatorBefore = true;
+  }
+
+  if (m_pPanel->IsPivotEditActive())
+  {
+    Chip& pivot = out_chips.ExpandAndGetRef();
+    pivot.m_sName = Name("cmd", plModelingCommand::EditPivot);
+    pivot.m_sLabel = "Pivot edit";
+    pivot.m_sTooltip = "The pivot gizmo is up: click to end pivot editing (Esc)";
+    pivot.m_bActive = true;
+  }
+
+  // a compact view gets the tools by becoming the active view (a press in it)
+  if (!m_bCompact && !m_pPanel->GetSectionsShown())
+  {
+    Chip& sections = out_chips.ExpandAndGetRef();
+    sections.m_sName = "Mo.sections";
+    sections.m_sLabel = "Tools \xC2\xBB";
+    sections.m_sTooltip = "Show the modeling tools for this mode";
+    sections.m_bSeparatorBefore = true;
+  }
+
+  Chip& done = out_chips.ExpandAndGetRef();
+  done.m_sName = "Mo.done";
+  done.m_sLabel = "Done";
+  done.m_sKey = plBrushActions::GetShortcutText(plModelingCommand::ModeObject);
+  done.m_sTooltip = "Leave the Brush tool";
+  done.m_bSeparatorBefore = true;
+}
+
+void plEngineModelingView::GatherSectionChips(plDynamicArray<Chip>& out_chips) const
+{
+  const plInt32 iMode = GetMode();
+  const Section open = GetOpenSection();
+
+  for (Section section : plModelingPanelContent::GetModeSections(iMode))
+  {
+    Chip& chip = out_chips.ExpandAndGetRef();
+    chip.m_sName = Name("sec", static_cast<plUInt32>(section));
+    chip.m_sLabel = plModelingPanelContent::GetSectionTitle(section);
+    chip.m_bActive = open == section;
+    chip.m_sTooltip = chip.m_bActive ? plStringBuilder("Close the ", chip.m_sLabel, " tools") : plStringBuilder("Show the ", chip.m_sLabel, " tools");
+  }
+
+  // Health shows while there are issues, and while its plate is open
+  const plUInt32 uiIssues = m_pPanel->GetHealthIssues().GetCount();
+  if (uiIssues > 0 || open == Section::Health)
+  {
+    Chip& health = out_chips.ExpandAndGetRef();
+    health.m_sName = Name("sec", static_cast<plUInt32>(Section::Health));
+    health.m_bActive = open == Section::Health;
+    health.m_bSeparatorBefore = true;
+    health.m_sTooltip = "Problems in this scene's brushes, each with its fix";
+
+    plStringBuilder sLabel = "Health";
+    if (uiIssues > 0)
+    {
+      sLabel.AppendFormat(" ({})", uiIssues);
+      health.m_LabelColor = plEditorUi::Warning();
+    }
+    health.m_sLabel = sLabel;
+  }
+
+  Chip& hide = out_chips.ExpandAndGetRef();
+  hide.m_sName = "Mo.sections";
+  hide.m_sLabel = "\xC2\xAB";
+  hide.m_sTooltip = "Hide the tools, keep the mode row";
+  hide.m_bSeparatorBefore = true;
+}
+
+float plEngineModelingView::BuildChipRows(plUiElement* pRoot, plArrayPtr<const Chip> chips, float y, plDynamicArray<plRectFloat>& inout_cover, float& inout_fWidth)
+{
+  using namespace plEditorUi;
+
+  auto& board = GetSurface()->GetBlackboard();
+
+  auto rowWidth = [&](plUInt32 uiFirst, plUInt32 uiEnd)
+  {
+    float fRowWidth = 2.0f * s_fPillPadding;
+    for (plUInt32 i = uiFirst; i < uiEnd; ++i)
+    {
+      if (i > uiFirst)
+        fRowWidth += chips[i].m_bSeparatorBefore ? s_fSeparatorWidth : s_fChipGap;
+      fRowWidth += chips[i].GetWidth();
+    }
+    return fRowWidth;
+  };
+
+  // the view's width decides how many chips fit on a row; groups wrap whole where they can
+  struct Row
+  {
+    plUInt32 m_uiFirst = 0;
+    plUInt32 m_uiEnd = 0;
+  };
+
+  plHybridArray<Row, 4> rows;
+  {
+    Row row;
+    for (plUInt32 i = 0; i < chips.GetCount(); ++i)
+    {
+      if (i > row.m_uiFirst && rowWidth(row.m_uiFirst, i + 1) > m_vAvailable.x)
+      {
+        // break before the group the chip belongs to, unless that group started the row
+        plUInt32 uiBreak = i;
+        while (uiBreak > row.m_uiFirst + 1 && !chips[uiBreak].m_bSeparatorBefore)
+          --uiBreak;
+        if (uiBreak == row.m_uiFirst + 1 && !chips[uiBreak].m_bSeparatorBefore)
+          uiBreak = i;
+
+        row.m_uiEnd = uiBreak;
+        rows.PushBack(row);
+        row.m_uiFirst = uiBreak;
+      }
+    }
+
+    row.m_uiEnd = chips.GetCount();
+    rows.PushBack(row);
+  }
+
+  for (plUInt32 r = 0; r < rows.GetCount(); ++r)
+  {
+    const Row& row = rows[r];
+    const float fRowWidth = rowWidth(row.m_uiFirst, row.m_uiEnd);
+
+    if (r > 0)
+      y += s_fRowGap;
+
+    // the pill: the chips in a row on a plate with a hairline border
+    plUiPanel* pPill = Panel(pRoot);
+    Place(pPill, 0.0f, y, fRowWidth, s_fPillHeight);
+    pPill->m_Color = Background();
+    pPill->m_fBorderWidth = 1.0f;
+    pPill->m_BorderColor = Line();
+    pPill->m_vCornerRadius = plVec4(6);
+    inout_cover.PushBack(plRectFloat(0.0f, y, fRowWidth, s_fPillHeight));
+    inout_fWidth = plMath::Max(inout_fWidth, fRowWidth);
+
+    float x = s_fPillPadding;
+    for (plUInt32 i = row.m_uiFirst; i < row.m_uiEnd; ++i)
+    {
+      if (i > row.m_uiFirst && chips[i].m_bSeparatorBefore)
+      {
+        plUiPanel* pSeparator = Panel(pPill);
+        Place(pSeparator, x + 4.0f, s_fPillPadding + 5.0f, 1.0f, s_fChipHeight - 10.0f);
+        pSeparator->m_Color = Line();
+        x += s_fSeparatorWidth;
+      }
+      else if (i > row.m_uiFirst)
+      {
+        x += s_fChipGap;
+      }
+
+      chips[i].Build(pPill, x, board);
+      x += chips[i].GetWidth();
+    }
+
+    y += s_fPillHeight;
+  }
+
   return y;
 }
 
-float plEngineModelingView::BuildHeader(plUiElement* pSection, Section section, const char* szTitle)
+float plEngineModelingView::BuildInfo(plUiElement* pRoot, float y, plDynamicArray<plRectFloat>& inout_cover, float& inout_fWidth)
 {
   using namespace plEditorUi;
 
-  plUiButton* pHeader = AddGhostButton(pSection, Name("section", section), 0, 0, m_fContentWidth, s_fHeaderHeight);
+  // the info line: live measurements in the code face
+  const float fInfoWidth = plMath::Min(plMath::Ceil(MeasureCodeText(m_sBuiltInfo, s_uiInfoFontSize)) + 16.0f, m_vAvailable.x);
 
-  // a chevron, the uppercase title and a hairline to the right edge
-  plUiImage* pChevron = SvgImage(pHeader, IconPath(m_SectionOpen[section] ? Icon::Expand : Icon::Next));
-  Place(pChevron, 12.0f, (s_fHeaderHeight - 11.0f) * 0.5f, 11.0f, 11.0f);
-  pChevron->m_Color = Muted();
+  plUiPanel* pInfo = Panel(pRoot);
+  Place(pInfo, 0.0f, y, fInfoWidth, s_fInfoHeight);
+  pInfo->m_Color = Background();
+  pInfo->m_vCornerRadius = plVec4(4);
 
-  plStringBuilder sTitle = szTitle;
-  sTitle.ToUpper();
-  const float fTitle = plMath::Ceil(MeasureText(sTitle, s_uiTagSize));
-  AddText(pHeader, sTitle, 29.0f, 0.0f, fTitle + 2.0f, s_fHeaderHeight, s_uiTagSize, Muted());
+  plUiText* pText = Text(pInfo, m_sBuiltInfo);
+  Place(pText, 8.0f, 0.0f, fInfoWidth - 16.0f, s_fInfoHeight);
+  pText->m_hFont = GetCodeFont();
+  pText->m_uiFontSize = s_uiInfoFontSize;
+  pText->m_Color = Foreground();
 
-  const float fLine = 29.0f + fTitle + 6.0f;
-  plUiPanel* pLine = Panel(pHeader);
-  Place(pLine, fLine, s_fHeaderHeight * 0.5f, plMath::Max(m_fContentWidth - 8.0f - fLine, 0.0f), 1.0f);
-  pLine->m_Color = Line();
-
-  return s_fHeaderHeight;
+  inout_cover.PushBack(plRectFloat(0.0f, y, fInfoWidth, s_fInfoHeight));
+  inout_fWidth = plMath::Max(inout_fWidth, fInfoWidth);
+  return y + s_fInfoHeight;
 }
 
-float plEngineModelingView::BuildModeButtons(plUiElement* pSection, float y)
+float plEngineModelingView::BuildPlate(plUiElement* pRoot, float y, plDynamicArray<plRectFloat>& inout_cover, float& inout_fWidth)
 {
   using namespace plEditorUi;
 
-  const char* szLabels[] = {"Object", "Vertex", "Edge", "Face"};
-  const plModelingCommand::Enum modeCommands[] = {plModelingCommand::ModeObject, plModelingCommand::ModeVertex, plModelingCommand::ModeEdge, plModelingCommand::ModeFace};
+  const Section section = GetOpenSection();
 
-  y += 4.0f;
+  plUiPanel* pPlate = Panel(pRoot);
+  pPlate->m_Color = Background();
+  pPlate->m_fBorderWidth = 1.0f;
+  pPlate->m_BorderColor = Line();
+  pPlate->m_vCornerRadius = plVec4(6);
 
-  const float fGap = 4.0f;
-  const float fWidth = (m_fContentWidth - 2 * s_fSide - 3 * fGap) / 4.0f;
-
-  for (plUInt32 i = 0; i < 4; ++i)
+  // the section's title: the category tag and the uppercase name
   {
-    const plString sName = Name("mode", i);
-    AddTextButton(pSection, szLabels[i], sName, s_fSide + i * (fWidth + fGap), y, fWidth, ControlHeight, m_pPanel->GetCheckedMode() == static_cast<plInt32>(i), true);
-    SetToolTip(GetSurface()->GetBlackboard(), sName, plModelingPanelContent::GetCommandTooltip(modeCommands[i]));
+    plUiPanel* pTag = Panel(pPlate);
+    Place(pTag, s_fSide, 7.0f, 3.0f, 10.0f);
+    pTag->m_Color = ActiveEdge();
+    pTag->m_vCornerRadius = plVec4(1);
+
+    plStringBuilder sTitle = plModelingPanelContent::GetSectionTitle(section);
+    sTitle.ToUpper();
+    AddText(pPlate, sTitle, s_fSide + 9.0f, 0.0f, s_fPlateWidth - 2 * s_fSide, s_fPlateTitleHeight, s_uiTagSize, Muted());
   }
 
-  return y + ControlHeight + 8.0f;
+  // the content scrolls when the view is shorter than the plate
+  plUiScrollView* pScroll = PL_DEFAULT_NEW(plUiScrollView);
+  pPlate->m_Children.PushBack(pScroll);
+  pScroll->m_sName = "Modeling.Plate";
+  pScroll->m_Color = plColorGammaUB(0, 0, 0, 0);
+  pScroll->m_fSpacing = 0.0f;
+  pScroll->m_vPadding = plVec4(0);
+
+  plUiPanel* pSection = Panel(pScroll);
+  pSection->m_Color = plColorGammaUB(0, 0, 0, 0);
+
+  const float fContent = BuildSection(pSection, section, 0.0f);
+
+  // inside the scroll view the height is the section's preferred size
+  pSection->m_vOffsets.w = fContent;
+
+  const float fRoom = plMath::Max(m_vAvailable.y - y - s_fPlateTitleHeight, s_fMinPlateHeight);
+  const float fScrollHeight = plMath::Min(fContent, fRoom);
+  const float fPlateHeight = s_fPlateTitleHeight + fScrollHeight;
+
+  Place(pPlate, 0.0f, y, s_fPlateWidth, fPlateHeight);
+  Place(pScroll, 0.0f, s_fPlateTitleHeight, s_fPlateWidth, fScrollHeight);
+
+  inout_cover.PushBack(plRectFloat(0.0f, y, s_fPlateWidth, fPlateHeight));
+  inout_fWidth = plMath::Max(inout_fWidth, s_fPlateWidth);
+  return y + fPlateHeight;
+}
+
+float plEngineModelingView::BuildSection(plUiElement* pSection, Section section, float y)
+{
+  switch (section)
+  {
+    case Section::Draw:
+      y = BuildShapeGrid(pSection, y) + 4.0f;
+      break;
+
+    case Section::Select:
+    case Section::Edit:
+    case Section::Csg:
+    case Section::Pivot:
+    {
+      const plUInt32 uiGroup = static_cast<plUInt32>(plModelingPanelContent::GetSectionGroup(section));
+      y = BuildCommandGrid(pSection, uiGroup, y);
+
+      if (section == Section::Select)
+        y = BuildSelectToggles(pSection, y);
+
+      y += 4.0f;
+      break;
+    }
+
+    case Section::Texture:
+      y = m_pPanel->HasTextureSelection() ? BuildTexture(pSection, y) : BuildTextureEmpty(pSection, y);
+      break;
+
+    case Section::Output:
+      y = BuildOutput(pSection, y);
+      break;
+
+    case Section::Health:
+      y = BuildHealth(pSection, y);
+      break;
+
+    default:
+      break;
+  }
+
+  return y;
 }
 
 plUiButton* plEngineModelingView::BuildGridButton(plUiElement* pParent, plStringView sName, plStringView sIcon, plStringView sTooltip, float x, float y, bool bEnabled, bool bChecked)
@@ -409,14 +769,14 @@ plUiButton* plEngineModelingView::BuildGridButton(plUiElement* pParent, plString
   plUiImage* pIcon = ButtonIcon(pButton, sIcon);
   pIcon->m_Color = bChecked ? Accent() : Muted();
 
-  // a disabled button fades as a whole (to 45 % over the panel) and ignores the pointer
+  // a disabled button fades as a whole (to 45 % over the plate) and ignores the pointer
   if (!bEnabled)
   {
     pButton->m_sDisabledBinding = s_szDisabled;
-    pButton->m_Color = Mix(plEditorUi::Surface(), pButton->m_Color, s_fDisabledOpacity);
+    pButton->m_Color = Mix(Background(), pButton->m_Color, s_fDisabledOpacity);
     pButton->m_DisabledColor = pButton->m_Color;
-    pButton->m_BorderColor = Mix(plEditorUi::Surface(), pButton->m_BorderColor, s_fDisabledOpacity);
-    pIcon->m_Color = Mix(plEditorUi::Surface(), pIcon->m_Color, s_fDisabledOpacity);
+    pButton->m_BorderColor = Mix(Background(), pButton->m_BorderColor, s_fDisabledOpacity);
+    pIcon->m_Color = Mix(Background(), pIcon->m_Color, s_fDisabledOpacity);
   }
   else
   {
@@ -431,7 +791,7 @@ float plEngineModelingView::BuildShapeGrid(plUiElement* pSection, float y)
 {
   const auto shapes = plModelingPanelContent::GetShapes();
 
-  y += 4.0f;
+  y += 2.0f;
 
   for (plUInt32 i = 0; i < shapes.GetCount(); ++i)
   {
@@ -447,76 +807,46 @@ float plEngineModelingView::BuildShapeGrid(plUiElement* pSection, float y)
 float plEngineModelingView::BuildCommandGrid(plUiElement* pSection, plUInt32 uiGroup, float y)
 {
   const plModelingPanelContent::CommandGroup& group = plModelingPanelContent::GetCommandGroups()[uiGroup];
+  const plInt32 iMode = GetMode();
 
-  y += 4.0f;
+  y += 2.0f;
 
+  // only the commands that work in the current mode, so the plate stays small
+  plUInt32 uiShown = 0;
   for (plUInt32 i = 0; i < group.m_Commands.GetCount(); ++i)
   {
     const plModelingCommand::Enum cmd = group.m_Commands[i];
-    const float x = s_fSide + (i % plModelingPanelContent::IconColumns) * (s_fGridButtonWidth + s_fGridGap);
-    const float fRow = y + (i / plModelingPanelContent::IconColumns) * (s_fGridButtonHeight + s_fGridGap);
+    if (!plModelingPanelContent::AppliesToMode(cmd, iMode))
+      continue;
+
+    const float x = s_fSide + (uiShown % plModelingPanelContent::IconColumns) * (s_fGridButtonWidth + s_fGridGap);
+    const float fRow = y + (uiShown / plModelingPanelContent::IconColumns) * (s_fGridButtonHeight + s_fGridGap);
 
     // Edit Pivot is a toggle: lit while the pivot gizmo is up
     const bool bChecked = cmd == plModelingCommand::EditPivot && m_pPanel->IsPivotEditActive();
     const char* szIcon = plModelingPanelContent::GetCommandIcon(cmd);
 
     BuildGridButton(pSection, Name("cmd", cmd), plModelingPanelContent::GetLineIconPath(szIcon), plModelingPanelContent::GetCommandTooltip(cmd), x, fRow, m_pPanel->IsCommandEnabled(cmd), bChecked);
+    ++uiShown;
   }
 
-  const plUInt32 uiRows = (group.m_Commands.GetCount() + plModelingPanelContent::IconColumns - 1) / plModelingPanelContent::IconColumns;
+  const plUInt32 uiRows = plMath::Max(1u, (uiShown + plModelingPanelContent::IconColumns - 1) / plModelingPanelContent::IconColumns);
   return y + uiRows * s_fGridButtonHeight + (uiRows - 1) * s_fGridGap + 6.0f;
 }
 
 float plEngineModelingView::BuildSelectToggles(plUiElement* pSection, float y)
 {
-  using namespace plEditorUi;
-
-  auto& board = GetSurface()->GetBlackboard();
   const float fWidth = m_fContentWidth - 2 * s_fSide;
 
-  // what a click takes in Face mode: whole faces as rendered, or single polygons of the brush's mesh
+  y += BuildCheckBox(pSection, "Mo.through", "Select through", m_pPanel->GetSelectThrough(), s_fSide, y, fWidth) + 4.0f;
+  y += BuildCheckBox(pSection, "Mo.hidden", "Show hidden handles", m_pPanel->GetShowHiddenHandles(), s_fSide, y, fWidth) + 4.0f;
+
+  // Face mode: what a click takes, the whole face as rendered (CSG faces) or one polygon of the brush's own mesh
+  if (GetMode() == plBrushSubMode::Face)
   {
-    y += 2.0f;
-
-    const float fLabel = plMath::Ceil(MeasureText("Faces", s_uiLabelSize)) + 2.0f;
-    AddText(pSection, "Faces", s_fSide, y, fLabel, ControlHeight - 2.0f, s_uiLabelSize, Muted());
-
-    const plString sKey = plBrushActions::GetShortcutText(plModelingCommand::ToggleFaceGranularity);
-    plStringBuilder sKeyHint;
-    if (!sKey.IsEmpty())
-      sKeyHint.SetFormat(" ({} switches)", sKey);
-
-    const char* szLabels[] = {"CSG", "Mesh"};
-    const char* szTooltips[] = {"A click selects a whole face as rendered: every piece cutters split it into, and the faces cutters leave behind",
-      "A click selects one polygon of the brush's own mesh"};
-
-    float x = s_fSide + fLabel + 8.0f;
-    for (plUInt32 i = 0; i < 2; ++i)
-    {
-      const plString sName = Name("faces", i);
-      const float fButton = TextButtonWidth(szLabels[i]);
-      AddTextButton(pSection, szLabels[i], sName, x, y, fButton, ControlHeight - 2.0f, m_pPanel->GetFaceGranularity() == static_cast<plInt32>(i), true);
-      SetToolTip(board, sName, plStringBuilder(szTooltips[i], sKeyHint));
-      x += fButton + 4.0f;
-    }
-
-    y += ControlHeight + 4.0f;
+    const bool bMesh = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
+    y += BuildCheckBox(pSection, "Mo.meshfaces", "Pick mesh faces", bMesh, s_fSide, y, fWidth) + 4.0f;
   }
-
-  {
-    // the step is the editor's translation snap, so it follows the toolbar's snap setting
-    plStringBuilder sLabel;
-    sLabel.SetFormat("Snap to grid ({} m steps: drawing, moves, extrude, pivot, clip)", plArgF(plBrushToolSettings::GetGridStep(), 3));
-
-    const plString sKey = plBrushActions::GetShortcutText(plModelingCommand::ToggleGridSnap);
-    if (!sKey.IsEmpty())
-      sLabel.AppendFormat(" - {}", sKey);
-
-    y += BuildCheckBox(pSection, "Mo.grid", sLabel, plBrushToolSettings::GetSnapToGrid(), s_fSide, y, fWidth) + 4.0f;
-  }
-
-  y += BuildCheckBox(pSection, "Mo.through", "Select through (box selection includes hidden sides)", m_pPanel->GetSelectThrough(), s_fSide, y, fWidth) + 4.0f;
-  y += BuildCheckBox(pSection, "Mo.hidden", "Show hidden handles (boxes behind the brush stay visible)", m_pPanel->GetShowHiddenHandles(), s_fSide, y, fWidth) + 4.0f;
 
   return y + 2.0f;
 }
@@ -573,7 +903,7 @@ float plEngineModelingView::BuildTexture(plUiElement* pSection, float y)
   auto& board = GetSurface()->GetBlackboard();
   const plModelingTextureSettings& settings = m_pPanel->GetTextureSettings();
 
-  const float fFieldX = s_fSide + s_fLabelWidth + 10.0f;
+  const float fFieldX = s_fSide + s_fLabelWidth + 6.0f;
   const float fFieldWidth = m_fContentWidth - fFieldX - s_fSide;
   const float fNumberWidth = plMath::Min(s_fNumberWidth, plMath::Floor((fFieldWidth - 4.0f) * 0.5f));
   constexpr float fRowGap = 6.0f;
@@ -597,7 +927,7 @@ float plEngineModelingView::BuildTexture(plUiElement* pSection, float y)
     SetToolTip(board, sName, field.m_szTooltip);
   };
 
-  y += 8.0f;
+  y += 4.0f;
 
   // Alignment: a field well with the choice right-aligned before a chevron
   {
@@ -695,7 +1025,7 @@ float plEngineModelingView::BuildTexture(plUiElement* pSection, float y)
     y += ControlHeight + fRowGap;
   }
 
-  y += BuildCheckBox(pSection, "Mo.tex.hard", "Hard edges (never smoothed)", settings.m_bHardEdges, fFieldX, y + 3.0f, fFieldWidth) + 3.0f;
+  y += BuildCheckBox(pSection, "Mo.tex.hard", "Hard edges", settings.m_bHardEdges, fFieldX, y + 3.0f, fFieldWidth) + 3.0f;
   y += 8.0f;
 
   y += BuildHint(pSection, m_pPanel->GetTextureInfo(), s_fSide, y, m_fContentWidth - 2 * s_fSide);
@@ -707,7 +1037,7 @@ float plEngineModelingView::BuildTextureEmpty(plUiElement* pSection, float y)
   using namespace plEditorUi;
 
   // empty state: an icon and one line, centred
-  y += 12.0f;
+  y += 8.0f;
 
   plUiImage* pIcon = SvgImage(pSection, plModelingPanelContent::GetLineIconPath("ModeFace"));
   Place(pIcon, plMath::Round((m_fContentWidth - 22.0f) * 0.5f), y, 22.0f, 22.0f);
@@ -733,22 +1063,20 @@ float plEngineModelingView::BuildOutput(plUiElement* pSection, float y)
 
   const auto outputs = plModelingPanelContent::GetOutputs();
   const float fGap = 4.0f;
-  const float fWidth = (m_fContentWidth - 2 * s_fSide - fGap) * 0.5f;
+  const float fWidth = m_fContentWidth - 2 * s_fSide;
 
-  y += 4.0f;
+  y += 2.0f;
 
+  // one button per row: the labels are too long for two columns at the plate's width
   for (plUInt32 i = 0; i < outputs.GetCount(); ++i)
   {
     const plString sName = Name("out", i);
-    AddTextButton(pSection, outputs[i].m_szLabel, sName, s_fSide + (i % 2) * (fWidth + fGap), y + (i / 2) * (ControlHeight + fGap), fWidth, ControlHeight, false, false);
+    AddTextButton(pSection, outputs[i].m_szLabel, sName, s_fSide, y + i * (ControlHeight + fGap), fWidth, ControlHeight, false, false);
     SetToolTip(GetSurface()->GetBlackboard(), sName, outputs[i].m_szTooltip);
   }
 
-  const plUInt32 uiRows = (outputs.GetCount() + 1) / 2;
-  y += uiRows * ControlHeight + (uiRows - 1) * fGap + 8.0f;
-
-  y += BuildHint(pSection, plModelingPanelContent::GetOutputHint(), s_fSide, y, m_fContentWidth - 2 * s_fSide);
-  return y + 8.0f;
+  y += outputs.GetCount() * ControlHeight + (outputs.GetCount() - 1) * fGap;
+  return y + 10.0f;
 }
 
 float plEngineModelingView::BuildHealth(plUiElement* pSection, float y)
@@ -765,10 +1093,8 @@ float plEngineModelingView::BuildHealth(plUiElement* pSection, float y)
     return y + 8.0f;
   }
 
-  constexpr float fRowX = 6.0f;
+  constexpr float fRowX = 4.0f;
   const float fRowWidth = m_fContentWidth - 2 * fRowX;
-
-  y += 2.0f;
 
   for (plUInt32 i = 0; i < issues.GetCount(); ++i)
   {
@@ -809,18 +1135,34 @@ float plEngineModelingView::BuildHealth(plUiElement* pSection, float y)
 
 void plEngineModelingView::OnUiEvent(const plMsgUiEvent& event)
 {
+  if (m_pPanel == nullptr)
+    return;
+
   const plStringView sId = event.m_sIdentifier.GetView();
   plUInt32 uiIndex = 0;
-
-  if (ParseIndex(sId, "Mo.section.", uiIndex) && uiIndex < SectionCount)
-  {
-    SetSectionOpen(static_cast<Section>(uiIndex), !m_SectionOpen[uiIndex]);
-    return;
-  }
 
   if (ParseIndex(sId, "Mo.mode.", uiIndex) && uiIndex < 4)
   {
     m_pPanel->PickMode(static_cast<plInt32>(uiIndex));
+    m_bRebuild = true;
+    return;
+  }
+
+  if (ParseIndex(sId, "Mo.sec.", uiIndex) && uiIndex < static_cast<plUInt32>(Section::Count))
+  {
+    m_pPanel->ToggleSection(GetMode(), static_cast<Section>(uiIndex));
+    return;
+  }
+
+  if (sId == "Mo.sections")
+  {
+    m_pPanel->SetSectionsShown(!m_pPanel->GetSectionsShown());
+    return;
+  }
+
+  if (sId == "Mo.done")
+  {
+    m_pPanel->LeaveTool();
     return;
   }
 
@@ -838,9 +1180,10 @@ void plEngineModelingView::OnUiEvent(const plMsgUiEvent& event)
     return;
   }
 
-  if (ParseIndex(sId, "Mo.faces.", uiIndex) && uiIndex < 2)
+  if (sId == "Mo.meshfaces")
   {
-    m_pPanel->SetFaceGranularity(static_cast<plInt32>(uiIndex));
+    const bool bMesh = m_pContext->GetFaceGranularity() == plBrushFaceGranularity::Polygon;
+    m_pPanel->SetFaceGranularity(bMesh ? plBrushFaceGranularity::Surface : plBrushFaceGranularity::Polygon);
     return;
   }
 
@@ -871,6 +1214,15 @@ void plEngineModelingView::OnUiEvent(const plMsgUiEvent& event)
   if (ParseIndex(sId, "Mo.texsubmit.", uiIndex) && uiIndex < PL_ARRAY_SIZE(s_TextureFields))
   {
     CommitTextureField(uiIndex);
+
+    // Enter ends the edit: the keys go back to the view, which also takes the focus from the field
+    m_bReleasingKeys = true;
+    if (m_bHoldsKeys)
+    {
+      m_bHoldsKeys = false;
+      if (m_OnHoldKeys.IsValid())
+        m_OnHoldKeys(false);
+    }
     return;
   }
 
@@ -949,6 +1301,9 @@ void plEngineModelingView::OpenAlignmentMenu()
 
   plEditorUiMenuView::Show(*GetSurface(), vPosition, menu, [this](plUInt32 uiChoice)
     {
+      if (m_pPanel == nullptr)
+        return;
+
       plModelingTextureSettings settings = m_pPanel->GetTextureSettings();
       const bool bPickedWorld = uiChoice == 0;
       if (!m_pPanel->HasTextureSelection() || settings.m_bWorldAligned == bPickedWorld)
@@ -971,7 +1326,7 @@ void plEngineModelingView::ToggleHardEdges()
 
 void plEngineModelingView::CommitTextureField(plUInt32 uiField)
 {
-  if (!m_pPanel->HasTextureSelection())
+  if (m_pPanel == nullptr || !m_pPanel->HasTextureSelection())
     return;
 
   auto& board = GetSurface()->GetBlackboard();

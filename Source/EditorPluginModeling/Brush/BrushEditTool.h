@@ -6,7 +6,7 @@
 #include <EditorPluginModeling/EditorPluginModelingDLL.h>
 #include <Foundation/Types/UniquePtr.h>
 
-class plEngineBrushModeStrip;
+class plEngineModelingOverlay;
 
 struct plGameObjectEvent;
 struct plManipulatorManagerEvent;
@@ -52,6 +52,9 @@ public:
 
   plBrushToolContext& GetToolContext() { return m_ToolContext; }
 
+  /// \brief Leaves the tool after the current frame (the overlay's Done chip, Esc in Object mode).
+  void RequestExit();
+
 protected:
   virtual void OnConfigured() override;
   virtual void OnActiveChanged(bool bIsActive) override;
@@ -66,10 +69,12 @@ private:
   /// selection, or nullptr for the scene root.
   const plDocumentObject* FindTargetGroup() const;
 
-  void CreateModeStrips();
-  void DestroyModeStrips();
+  void ExitRequestedHandler(const plBrushToolContext& context);
+
+  void CreateOverlays();
+  void DestroyOverlays();
 
   plDrawBoxGizmo m_DrawBoxGizmo;
   plBrushToolContext m_ToolContext; ///< all brush input; forwards to the draw gizmo in Object mode
-  plHybridArray<plUniquePtr<plEngineBrushModeStrip>, 4> m_ModeStrips; ///< one mode strip per view while active
+  plHybridArray<plUniquePtr<plEngineModelingOverlay>, 4> m_Overlays; ///< one modeling overlay per view while active
 };

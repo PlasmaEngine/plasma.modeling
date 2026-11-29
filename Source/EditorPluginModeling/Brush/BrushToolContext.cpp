@@ -2820,6 +2820,7 @@ bool plBrushToolContext::WantsKey(const plEditorInputEvent& e) const
     // in object mode only the commands that make sense without a sub-object selection take their keys
     switch (cmd)
     {
+      case plModelingCommand::ModeObject: // leaves the tool
       case plModelingCommand::ModeVertex:
       case plModelingCommand::ModeEdge:
       case plModelingCommand::ModeFace:
@@ -2918,7 +2919,12 @@ plEditorInput plBrushToolContext::DoKeyPressEvent(const plEditorInputEvent& e)
   plModelingCommand::Enum cmd;
   if (WantsKey(e) && plBrushActions::MatchShortcut(e, cmd))
   {
-    plBrushActions::Execute(m_pDocument, cmd);
+    // the Object mode key in Object mode is the last step of the Esc ladder
+    if (cmd == plModelingCommand::ModeObject && m_SubMode == plBrushSubMode::Object)
+      m_ExitRequested.Broadcast(*this);
+    else
+      plBrushActions::Execute(m_pDocument, cmd);
+
     return plEditorInput::WasExclusivelyHandled;
   }
 
