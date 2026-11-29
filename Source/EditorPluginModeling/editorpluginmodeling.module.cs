@@ -16,5 +16,9 @@ public class EditorPluginModelingModule : ModuleRules
         // the Modeling panel, the mode strip and the marking menu are drawn by the engine UI
         PlasmaPackageSdk.AddImportLibrary(this, context, "plEditorUi");
         PlasmaPackageSdk.AddImportLibrary(this, context, "plGameUiPlugin");
+
+        // Several files keep file-local helpers under the same names (SetProperty, s_uiLabelSize), which collide when
+        // the files share a unity batch.
+        UseUnityBuild = false;
     }
 }
