@@ -1,3 +1,1 @@
-<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-<polygon points="3,3 11,3 11,13 21,13 21,21 3,21" fill="none" stroke="#d8d8d8" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><line x1="11" y1="13" x2="11" y2="21" stroke="#06fac9" stroke-width="2.0" stroke-linecap="round"/><line x1="3" y1="13" x2="11" y2="13" stroke="#06fac9" stroke-width="2.0" stroke-linecap="round" stroke-dasharray="2 1.6"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#ffffff" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 2h5v6.5h7V14H2z" fill="#ffffff" fill-opacity="0.2"/></g><g fill="none" stroke="#2dd4bf" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter"><path d="M7 8.5V14"/></g></svg>
