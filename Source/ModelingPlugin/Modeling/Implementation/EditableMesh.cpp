@@ -9,7 +9,7 @@
 plUInt32 plBrushFaceIds::MakeCutFaceId(plUInt32 uiCutterId, plUInt32 uiShell, plUInt32 uiPlane, bool bOutsidePiece)
 {
   const plUInt32 key[4] = {uiCutterId, uiShell, uiPlane, bOutsidePiece ? 1u : 0u};
-  return c_uiDerivedBit | (plHashingUtils::xxHash32(key, sizeof(key)) & ~c_uiDerivedBit);
+  return c_uiDerivedBit | (plHashingUtils::StableHash32(key, sizeof(key)) & ~c_uiDerivedBit);
 }
 
 void plEditableMesh::Clear()
