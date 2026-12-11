@@ -146,7 +146,7 @@ bool plEngineModelingOverlay::FollowPanel()
       });
   };
 
-  m_pContent = static_cast<plEngineModelingView*>(m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent, plFoundation::GetDefaultAllocator())));
+  m_pContent = static_cast<plEngineModelingView*>(m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent)));
   return true;
 }
 
@@ -257,7 +257,7 @@ bool plEngineModelingHealthChip::FollowPanel()
       });
   };
 
-  m_pContent = m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent, plFoundation::GetDefaultAllocator()));
+  m_pContent = m_pPanel->AddChild(plUniquePtr<plEditorUiContent>(pContent));
   return true;
 }
 
