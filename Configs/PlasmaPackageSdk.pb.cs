@@ -74,6 +74,8 @@ public static class PlasmaPackageSdk
         rules.PublicIncludePaths.Add(Path.Combine(Root, "Code", "ThirdParty"));
         // PlasmaUI's UiCore (plUiCore), which the GameUi headers include
         rules.PublicIncludePaths.Add(Path.Combine(Root, "Code", "ThirdParty", "PlasmaUI", "Code", "Core"));
+        rules.PublicIncludePaths.Add(Path.Combine(Root, "Code", "ThirdParty", "PlasmaUI", "Code", "Base"));
+        rules.PublicDefinitions.Add("PLUI_USER_CONFIG=<GameUiPlugin/PlasmaUI/PlasmaUiConfig.h>");
 
         // EditorFramework and EditorEngineProcessFramework live here, and the tools libraries
         // (ToolsFoundation, GuiFoundation) here. Include paths only - linking is opt-in, so a
@@ -117,10 +119,13 @@ public static class PlasmaPackageSdk
         AddImportLibrary(rules, context, "plAudioSystem");
         AddImportLibrary(rules, context, "plUtilities");
         AddImportLibrary(rules, context, "plGameEngine");
+        AddImportLibrary(rules, context, "plUiCore");
+        AddImportLibrary(rules, context, "plUiBase");
 
         if (context.Platform == TargetPlatform.Windows)
         {
             rules.PrivateLibraries.Add("Shell32.lib");
+            rules.PrivateLibraries.Add("Ole32.lib");
         }
     }
 

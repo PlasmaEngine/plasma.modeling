@@ -449,7 +449,7 @@ namespace
   void DrawSubArrow(plUiDrawListWriter& ref_writer, float x, float y, const plColorGammaUB& color)
   {
     const plVec2 arrow[] = {plVec2(x, y - 4.0f), plVec2(x + 5.0f, y), plVec2(x, y + 4.0f)};
-    ref_writer.Triangles(arrow, color);
+    ref_writer.Triangles(plUiPoints(arrow), color);
   }
 
   //////////////////////////////////////////////////////////////////////////
@@ -717,8 +717,8 @@ namespace
         outline.PushBack(RingPoint(m_vCenter, s_fInner, a1 - (a1 - a0) * s / s_uiArcSteps));
       outline.PushBack(outline[0]);
 
-      writer.Triangles(fill, bHovered && item.m_bEnabled ? Selection() : Plate());
-      writer.Polyline(outline, bHovered || item.m_bChecked ? Accent() : Border());
+      writer.Triangles(plUiPoints(fill), bHovered && item.m_bEnabled ? Selection() : Plate());
+      writer.Polyline(plUiPoints(outline), bHovered || item.m_bChecked ? Accent() : Border());
     }
 
     // the centre: the menu's title at the top level, the way back below it
@@ -812,7 +812,7 @@ namespace
       }
     }
 
-    writer.Publish(m_pHost->GetSurface().GetBlackboard(), plMakeHashedString("MarkingMenu.Drawing"));
+    plUiPublishDrawList(m_pHost->GetSurface().GetBlackboard(), plMakeHashedString("MarkingMenu.Drawing"), writer);
     m_pHost->RequestRedraw();
   }
 
