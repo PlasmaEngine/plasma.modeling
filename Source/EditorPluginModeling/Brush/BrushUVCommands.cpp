@@ -219,6 +219,9 @@ plStatus plBrushUVCommands::Store(plDocument* pDocument, const plDocumentObject*
     }
   }
 
+  // per-corner UVs live in the stored mesh, so a parametric brush becomes Editable
+  const bool bConverts = bMeshChanged && pBrush->GetTypeAccessor().GetValue("Shape").ConvertTo<plInt32>() != plBrushShape::Editable;
+
   UVTransaction transaction(pDocument, sActionName);
 
   if (bMeshChanged)
@@ -227,14 +230,19 @@ plStatus plBrushUVCommands::Store(plDocument* pDocument, const plDocumentObject*
   SetFaceData(transaction.m_pHistory, pBrush, attributes);
   transaction.Commit();
 
+  plStringBuilder sMessage;
+
+  if (bConverts)
+    sMessage = "The brush is now Editable: its curved faces keep their UVs per corner.";
+
   if (uiApproximated > 0)
   {
-    plStringBuilder sMessage;
-    sMessage.SetFormat("{} face(s) bend their UVs where the brush is cut; they keep the closest flat map.", uiApproximated);
-    return plStatus(PL_SUCCESS, sMessage.GetView());
+    if (!sMessage.IsEmpty())
+      sMessage.Append(" ");
+    sMessage.AppendFormat("{} face(s) bend their UVs where the brush is cut; they keep the closest flat map.", uiApproximated);
   }
 
-  return plStatus(PL_SUCCESS);
+  return sMessage.IsEmpty() ? plStatus(PL_SUCCESS) : plStatus(PL_SUCCESS, sMessage.GetView());
 }
 
 plStatus plBrushUVCommands::Unwrap(plDocument* pDocument, const plDocumentObject* pBrush, const plHashSet<plUInt32>& faceIds)
