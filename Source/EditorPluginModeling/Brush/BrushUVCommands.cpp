@@ -507,7 +507,17 @@ void plBrushUVCommands::Report(const plBrushUVState& state, plBrushUVReport& out
 
   plMeshUVMetrics metrics;
   plMeshUV::ComputeMetrics(state.m_Mesh, state.m_Layout, metrics);
-  out_report.m_uiMirroredFaces = metrics.m_uiMirroredFaces;
+
+  // only unwrapped faces count: the world-aligned projection mirrors half the sides by design
+  for (plUInt32 uiFace = 0; uiFace < state.m_Mesh.m_Faces.GetCount() && uiFace < metrics.m_FaceMirrored.GetCount(); ++uiFace)
+  {
+    const plBrushFace& face = state.m_Mesh.m_Faces[uiFace];
+    const bool bUnwrapped = (face.m_uiFlags & plBrushFaceFlags::UVStale) == 0 && (face.m_UV.m_bBrushSpace || (face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0);
+
+    if (bUnwrapped && metrics.m_FaceMirrored[uiFace])
+      ++out_report.m_uiMirroredFaces;
+  }
+
   out_report.m_uiOverlappingIslandPairs = metrics.m_uiOverlappingIslandPairs;
   out_report.m_fMaxStretch = metrics.m_fMaxStretch;
 }
