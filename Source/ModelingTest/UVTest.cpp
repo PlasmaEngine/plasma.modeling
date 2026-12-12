@@ -77,6 +77,35 @@ namespace
     return mesh;
   }
 
+  /// Whether every face shows the texture unmirrored from the front: in the left-handed world (X forward,
+  /// Y right, Z up) U runs right and V down, so n . (U x V) > 0.
+  bool AllFacesReadFromFront(const plEditableMesh& mesh, const plMeshUVLayout& layout)
+  {
+    for (plUInt32 uiFace = 0; uiFace < mesh.m_Faces.GetCount(); ++uiFace)
+    {
+      float fError = 0.0f;
+      const plMeshUVMap map = plMeshUV::FitAffine(mesh, plArrayPtr<const plUInt32>(&uiFace, 1), layout, fError);
+
+      if (mesh.ComputeFaceNormal(uiFace).Dot(map.m_vU.CrossRH(map.m_vV)) <= 0.0f)
+        return false;
+    }
+    return true;
+  }
+
+  /// The map of the box side facing +Y: seen from there, +X is to the right and -Z is down.
+  plMeshUVMap MapOfSideFacingY(const plEditableMesh& mesh, const plMeshUVLayout& layout)
+  {
+    for (plUInt32 uiFace = 0; uiFace < mesh.m_Faces.GetCount(); ++uiFace)
+    {
+      if (mesh.ComputeFaceNormal(uiFace).Dot(plVec3(0, 1, 0)) > 0.99f)
+      {
+        float fError = 0.0f;
+        return plMeshUV::FitAffine(mesh, plArrayPtr<const plUInt32>(&uiFace, 1), layout, fError);
+      }
+    }
+    return plMeshUVMap();
+  }
+
   /// Unwraps, stores per face id, applies the overrides back and checks the mesh then renders the layout.
   bool StoresExactly(plEditableMesh& inout_mesh, const plMeshUVLayout& layout)
   {
@@ -335,6 +364,12 @@ PL_CREATE_SIMPLE_TEST(UV, Unwrap)
     const plMeshUVMap map = plMeshUV::FitAffine(box, plArrayPtr<const plUInt32>(&uiWall, 1), layout, fError);
     PL_TEST_FLOAT(map.m_vV.z, -1.0f, 1e-4f);
 
+    // readable from the front: on the side facing +Y, U runs along +X and V down
+    PL_TEST_BOOL(AllFacesReadFromFront(box, layout));
+    const plMeshUVMap side = MapOfSideFacingY(box, layout);
+    PL_TEST_VEC3(side.m_vU, plVec3(1, 0, 0), 1e-4f);
+    PL_TEST_VEC3(side.m_vV, plVec3(0, 0, -1), 1e-4f);
+
     PL_TEST_BOOL(StoresExactly(box, layout));
   }
 
@@ -371,6 +406,7 @@ PL_CREATE_SIMPLE_TEST(UV, Unwrap)
     plMeshUV::GetBounds(islands.m_Faces[uiStrip], layout, vMin, vMax);
     PL_TEST_FLOAT(plMath::Max(vMax.x - vMin.x, vMax.y - vMin.y), 8.0f, 1e-3f);
     PL_TEST_FLOAT(plMath::Min(vMax.x - vMin.x, vMax.y - vMin.y), 2.0f, 1e-3f);
+    PL_TEST_BOOL(AllFacesReadFromFront(box, layout));
 
     PL_TEST_BOOL(StoresExactly(box, layout));
   }
@@ -400,6 +436,7 @@ PL_CREATE_SIMPLE_TEST(UV, Unwrap)
     PL_TEST_FLOAT(metrics.m_fMaxStretch, 1.0f, 1e-3f);
     PL_TEST_INT(metrics.m_uiMirroredFaces, 0);
     PL_TEST_INT(metrics.m_uiOverlappingIslandPairs, 0);
+    PL_TEST_BOOL(AllFacesReadFromFront(column, layout));
 
     PL_TEST_BOOL(StoresExactly(column, layout));
   }
@@ -424,6 +461,7 @@ PL_CREATE_SIMPLE_TEST(UV, Unwrap)
     PL_TEST_INT(metrics.m_uiMirroredFaces, 0);
     PL_TEST_INT(metrics.m_uiOverlappingIslandPairs, 0);
     PL_TEST_BOOL(metrics.m_fMaxStretch < 4.0f);
+    PL_TEST_BOOL(AllFacesReadFromFront(sphere, layout));
 
     for (const plVec2& uv : Flatten(layout))
       PL_TEST_BOOL(uv.IsValid());
@@ -491,6 +529,7 @@ PL_CREATE_SIMPLE_TEST(UV, Projections)
     plMeshUV::ComputeMetrics(box, layout, metrics);
     PL_TEST_INT(metrics.m_uiMirroredFaces, 0);
     PL_TEST_FLOAT(metrics.m_fMaxStretch, 1.0f, 1e-3f);
+    PL_TEST_BOOL(AllFacesReadFromFront(box, layout));
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Cylinder projection unrolls the sides in order")
@@ -505,6 +544,7 @@ PL_CREATE_SIMPLE_TEST(UV, Projections)
     PL_TEST_INT(metrics.m_uiMirroredFaces, 0);
     PL_TEST_INT(metrics.m_uiOverlappingIslandPairs, 0);
     PL_TEST_FLOAT(metrics.m_fMaxStretch, 1.0f, 1e-3f);
+    PL_TEST_BOOL(AllFacesReadFromFront(column, layout));
 
     // the sides join into one strip
     plMeshUVIslands islands;

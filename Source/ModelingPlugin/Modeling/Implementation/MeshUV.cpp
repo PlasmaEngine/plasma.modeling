@@ -81,9 +81,9 @@ namespace plMeshUVInternal
     return plHashingUtils::xxHash64(key, sizeof(key));
   }
 
-  /// A frame in a face's plane. Coordinates (x, y) = (dot(p - o, T), dot(p - o, B)) with B = T x n: a map
-  /// whose Jacobian against these coordinates has a positive determinant shows the texture unmirrored, the
-  /// way the world-aligned projection shows it on a floor.
+  /// A frame in a face's plane. Coordinates (x, y) = (dot(p - o, T), dot(p - o, B)) with B = n x T: seen from
+  /// the front in the left-handed world, x runs right when y runs down the texture. A map whose Jacobian
+  /// against these coordinates has a positive determinant shows the texture unmirrored.
   struct UvFaceFrame
   {
     plVec3 m_vOrigin;
@@ -116,7 +116,7 @@ namespace plMeshUVInternal
     }
 
     frame.m_vT.NormalizeIfNotZero(plVec3(1, 0, 0)).IgnoreResult();
-    frame.m_vB = frame.m_vT.CrossRH(frame.m_vNormal);
+    frame.m_vB = frame.m_vNormal.CrossRH(frame.m_vT);
     return frame;
   }
 
@@ -932,8 +932,9 @@ void plMeshUV::GetSeamSegments(const plEditableMesh& mesh, const plHashSet<plUIn
 
 namespace plMeshUVInternal
 {
-  /// The map of a face that shows world up as texture up (V grows downwards in textures) or, for floors and
-  /// ceilings, brush X along U.
+  /// The unmirrored map of a face that shows world up as texture up (V grows downwards in textures) or, for
+  /// floors and ceilings, brush X along U. U = down x n runs to the right seen from the front in the
+  /// left-handed world (X forward, Y right, Z up).
   plMeshUVMap UprightMap(const plVec3& vNormal, const plVec3& vOrigin)
   {
     plVec3 vDown;
@@ -941,14 +942,14 @@ namespace plMeshUVInternal
     if (plMath::Abs(vNormal.z) < 0.7f)
       vDown = plVec3(0, 0, -1);
     else
-      vDown = plVec3(0, -1, 0);
+      vDown = plVec3(0, vNormal.z > 0.0f ? 1.0f : -1.0f, 0);
 
     vDown -= vNormal * vDown.Dot(vNormal);
     vDown.NormalizeIfNotZero(vNormal.GetOrthogonalVector().GetNormalized()).IgnoreResult();
 
     plMeshUVMap map;
     map.m_vV = vDown;
-    map.m_vU = vNormal.CrossRH(vDown);
+    map.m_vU = vDown.CrossRH(vNormal);
     map.m_vOffset = plVec2(-vOrigin.Dot(map.m_vU), -vOrigin.Dot(map.m_vV));
     return map;
   }
@@ -963,7 +964,7 @@ namespace plMeshUVInternal
     plVec3 a1 = p1 - p0;
     const float fLen3 = a1.GetLength();
     a1 /= plMath::Max(fLen3, 1e-12f);
-    const plVec3 a2 = a1.CrossRH(vNormalB);
+    const plVec3 a2 = vNormalB.CrossRH(a1);
 
     plVec2 vDir = uv1 - uv0;
     const float fLenUV = vDir.GetLength();
@@ -1298,7 +1299,7 @@ namespace plMeshUVInternal
       plVec3 vT = positions[uiPinB] - positions[uiPinA];
       vT -= vNormal * vT.Dot(vNormal);
       vT.NormalizeIfNotZero(vNormal.GetOrthogonalVector().GetNormalized()).IgnoreResult();
-      const plVec3 vB = vT.CrossRH(vNormal);
+      const plVec3 vB = vNormal.CrossRH(vT);
 
       for (plUInt32 i = 0; i < uiNumVertices; ++i)
       {
@@ -1696,7 +1697,8 @@ void plMeshUV::Project(const plEditableMesh& mesh, plArrayPtr<const plUInt32> fa
       sides.PushBack({uiFace, plMath::ATan2(c.y, c.x).GetRadian()});
     }
 
-    sides.Sort([](const Side& a, const Side& b) { return a.m_fAngle < b.m_fAngle || (a.m_fAngle == b.m_fAngle && a.m_uiFace < b.m_uiFace); });
+    // a wall's U runs towards smaller angles, so the strip goes round that way
+    sides.Sort([](const Side& a, const Side& b) { return a.m_fAngle > b.m_fAngle || (a.m_fAngle == b.m_fAngle && a.m_uiFace < b.m_uiFace); });
 
     float fCursor = 0.0f;
     float fMaxZ = bounds.m_vMax.z;
