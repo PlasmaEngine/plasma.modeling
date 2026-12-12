@@ -26,7 +26,7 @@ using plMaterialResourceHandle = plTypedResourceHandle<class plMaterialResource>
 
 // FreeList, not Compact: plBrushWorldModule keeps pointers to brushes, and compact storage moves a
 // component into the slot of every deleted one
-using plBrushComponentManager = plComponentManager<class plBrushComponent, plBlockStorageType::FreeList>;
+using plBrushComponentManager = plComponentManager<class plBrushComponent>;
 
 /// \brief Scene-native blockout geometry: parametric shapes with per-face materials, generated from an
 /// editable mesh. Renders, collides (via plMsgBuildStaticMesh at scene export), participates in navmesh

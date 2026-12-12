@@ -5,7 +5,7 @@
 #include <Core/World/Component.h>
 #include <Core/World/World.h>
 
-using plBrushGroupComponentManager = plComponentManager<class plBrushGroupComponent, plBlockStorageType::Compact>;
+using plBrushGroupComponentManager = plComponentManager<class plBrushGroupComponent>;
 
 /// \brief Groups the brushes below its object. With IsolateCutters, cutters inside the group only cut
 /// brushes inside it, and brushes inside it are only cut by its own cutters. At scene export the group's
