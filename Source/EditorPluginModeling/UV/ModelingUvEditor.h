@@ -14,6 +14,7 @@ struct plDocumentObjectPropertyEvent;
 struct plEditorUiKeyEvent;
 struct plEditorUiPointerEvent;
 struct plBrushSelectionEvent;
+struct plSelectionManagerEvent;
 struct plMsgUiEvent;
 
 /// \brief The UV editor: a dock panel of the scene window that shows the UVs of one brush and edits them.
@@ -72,6 +73,7 @@ private:
   void DocumentManagerEventHandler(const plDocumentManager::Event& e);
   void PropertyEventHandler(const plDocumentObjectPropertyEvent& e);
   void BrushSelectionEventHandler(const plBrushSelectionEvent& e);
+  void SelectionEventHandler(const plSelectionManagerEvent& e);
   const plDocumentObject* FindTarget() const;
   const plDocumentObject* GetTargetObject() const;
   void Reload();

@@ -16,6 +16,7 @@
 #include <GameUiPlugin/Elements/UiElements.h>
 #include <ToolsFoundation/CommandHistory/CommandHistory.h>
 #include <ToolsFoundation/Object/DocumentObjectManager.h>
+#include <ToolsFoundation/Selection/SelectionManager.h>
 
 namespace
 {
@@ -208,12 +209,18 @@ void plModelingUvEditorView::AttachDocument(plGameObjectDocument* pDocument)
     return;
 
   if (m_pDocument != nullptr)
+  {
     m_pDocument->GetObjectManager()->m_PropertyEvents.RemoveEventHandler(plMakeDelegate(&plModelingUvEditorView::PropertyEventHandler, this));
+    m_pDocument->GetSelectionManager()->m_Events.RemoveEventHandler(plMakeDelegate(&plModelingUvEditorView::SelectionEventHandler, this));
+  }
 
   m_pDocument = pDocument;
 
   if (m_pDocument != nullptr)
+  {
     m_pDocument->GetObjectManager()->m_PropertyEvents.AddEventHandler(plMakeDelegate(&plModelingUvEditorView::PropertyEventHandler, this));
+    m_pDocument->GetSelectionManager()->m_Events.AddEventHandler(plMakeDelegate(&plModelingUvEditorView::SelectionEventHandler, this));
+  }
 
   m_TargetGuid = plUuid();
   m_bReload = true;
@@ -261,19 +268,30 @@ void plModelingUvEditorView::BrushSelectionEventHandler(const plBrushSelectionEv
   PullSelectionFromBrushTool();
 }
 
+void plModelingUvEditorView::SelectionEventHandler(const plSelectionManagerEvent& e)
+{
+  PL_IGNORE_UNUSED(e);
+
+  // the update picks the new target
+  RequestRedraw();
+}
+
 const plDocumentObject* plModelingUvEditorView::FindTarget() const
 {
   if (m_pDocument == nullptr)
     return nullptr;
 
-  if (plBrushToolContext* pContext = GetBrushContext(m_pDocument))
-  {
-    if (pContext->GetTargetBrush() != nullptr)
-      return pContext->GetTargetBrush();
-  }
-
   plDynamicArray<const plDocumentObject*> brushes;
   plBrushCommands::GatherSelectedBrushes(m_pDocument, brushes);
+
+  // the Brush tool's brush while it is selected, or while nothing is and the tool edits its parts; else the selection
+  if (plBrushToolContext* pContext = GetBrushContext(m_pDocument))
+  {
+    const plDocumentObject* pToolBrush = pContext->GetTargetBrush();
+    if (pToolBrush != nullptr && (brushes.Contains(pToolBrush) || (brushes.IsEmpty() && pContext->GetSubMode() != plBrushSubMode::Object)))
+      return pToolBrush;
+  }
+
   return brushes.IsEmpty() ? nullptr : brushes[0];
 }
 
@@ -597,7 +615,7 @@ void plModelingUvEditorView::OnUiUpdate()
   if (vSize != m_vBuiltSize)
     m_bRebuild = true;
 
-  // the target follows the Brush tool, else the selection
+  // the target follows the selection
   const plDocumentObject* pTarget = FindTarget();
   const plUuid targetGuid = pTarget != nullptr ? pTarget->GetGuid() : plUuid();
   if (targetGuid != m_TargetGuid)
