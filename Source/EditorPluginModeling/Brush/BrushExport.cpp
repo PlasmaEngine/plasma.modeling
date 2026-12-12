@@ -10,7 +10,9 @@
 #include <Foundation/IO/OSFile.h>
 #include <ModelImporter2/Importer/Importer.h>
 #include <ModelImporter2/ModelImporter.h>
+#include <ModelingPlugin/Modeling/BrushObjWriter.h>
 #include <ModelingPlugin/Modeling/MeshOps.h>
+#include <ModelingPlugin/Modeling/MeshUV.h>
 #include <RendererCore/Declarations.h>
 #include <RendererCore/Meshes/MeshResourceDescriptor.h>
 #include <ToolsFoundation/Command/TreeCommands.h>
@@ -22,13 +24,6 @@ namespace
 {
   // Data/Base/Materials/Common/Pattern.plMaterialAsset — what an empty brush material slot renders with
   const char* s_szDefaultBrushMaterial = "{ 1c47ee4c-0379-4280-85f5-b8cda61941d2 }";
-
-  /// Plasma space (X forward, Y right, Z up) to the OBJ convention (right-handed, Y up, -Z forward). This is
-  /// the inverse of the mesh importer's default ("Blender Y up") transform, so an exported file round-trips.
-  plVec3 ToObj(const plVec3& v)
-  {
-    return plVec3(-v.y, v.z, v.x);
-  }
 
   plString MaterialGuidOf(const plDocumentObject* pBrush, plUInt32 uiSlot)
   {
@@ -102,38 +97,21 @@ namespace
 
     // every distinct material, in first-use order; face groups follow this order
     plDynamicArray<plString> materials;
+    plDynamicArray<plString> materialNames;
 
-    plStringBuilder obj;
-    obj.Append("# Written by the Plasma modeling package. Right-handed, Y up, metres.\n");
-    obj.AppendFormat("mtllib {}\n", sMtlFileName);
+    plDynamicArray<plString> names;
+    plDynamicArray<plDynamicArray<plUInt32>> rangeMaterials;
+    names.SetCount(brushes.GetCount());
+    rangeMaterials.SetCount(brushes.GetCount());
 
-    plUInt32 uiVertexBase = 1;
+    plDynamicArray<plBrushObjMesh> meshes;
 
-    for (const RenderedBrush& rendered : brushes)
+    for (plUInt32 b = 0; b < brushes.GetCount(); ++b)
     {
-      const plTransform transform = bWorldSpace ? plBrushPicking::GetComponentGlobalTransform(rendered.m_pBrush) : plTransform::MakeIdentity();
-      const auto& verts = rendered.m_Geometry.GetVertices();
+      const RenderedBrush& rendered = brushes[b];
 
       plStringBuilder sName = rendered.m_pBrush->GetParent()->GetTypeAccessor().GetValue("Name").ConvertTo<plString>();
-      obj.AppendFormat("o {}\n", SanitizeFileName(sName.IsEmpty() ? plStringView("Brush") : sName.GetView()));
-
-      for (const auto& v : verts)
-      {
-        const plVec3 p = ToObj(transform.TransformPosition(v.m_vPosition));
-        obj.AppendFormat("v {} {} {}\n", plArgF(p.x, 6), plArgF(p.y, 6), plArgF(p.z, 6));
-      }
-
-      for (const auto& v : verts)
-      {
-        // OBJ texture space has V pointing up
-        obj.AppendFormat("vt {} {}\n", plArgF(v.m_vTexCoord.x, 6), plArgF(1.0f - v.m_vTexCoord.y, 6));
-      }
-
-      for (const auto& v : verts)
-      {
-        const plVec3 n = ToObj(transform.TransformDirection(v.m_vNormal).GetNormalized());
-        obj.AppendFormat("vn {} {} {}\n", plArgF(n.x, 5), plArgF(n.y, 5), plArgF(n.z, 5));
-      }
+      names[b] = SanitizeFileName(sName.IsEmpty() ? plStringView("Brush") : sName.GetView());
 
       for (const plBrushSubMeshRange& range : rendered.m_Ranges)
       {
@@ -144,31 +122,29 @@ namespace
         {
           uiMaterial = materials.GetCount();
           materials.PushBack(sMaterial);
+          materialNames.PushBack(MaterialNameOf(sMaterial));
         }
 
-        obj.AppendFormat("usemtl m{}_{}\n", uiMaterial, MaterialNameOf(sMaterial));
-
-        for (plUInt32 t = range.m_uiFirstTriangle; t < range.m_uiFirstTriangle + range.m_uiNumTriangles; ++t)
-        {
-          const auto& poly = rendered.m_Geometry.GetPolygons()[t];
-
-          // the axis change mirrors, so the winding reverses to stay front-facing
-          const plUInt32 a = uiVertexBase + poly.m_Vertices[2];
-          const plUInt32 b = uiVertexBase + poly.m_Vertices[1];
-          const plUInt32 c = uiVertexBase + poly.m_Vertices[0];
-          obj.AppendFormat("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", a, b, c);
-        }
+        rangeMaterials[b].PushBack(uiMaterial);
       }
 
-      uiVertexBase += verts.GetCount();
+      plBrushObjMesh& mesh = meshes.ExpandAndGetRef();
+      mesh.m_sName = names[b];
+      mesh.m_pGeometry = &rendered.m_Geometry;
+      mesh.m_Ranges = rendered.m_Ranges;
+      mesh.m_Transform = bWorldSpace ? plBrushPicking::GetComponentGlobalTransform(rendered.m_pBrush) : plTransform::MakeIdentity();
+      mesh.m_RangeMaterials = rangeMaterials[b];
     }
+
+    plStringBuilder obj;
+    plBrushObjWriter::Write(meshes, materialNames, sMtlFileName, obj);
 
     plStringBuilder mtl;
     mtl.Append("# Written by the Plasma modeling package. Each material names its Plasma material asset.\n");
 
     for (plUInt32 i = 0; i < materials.GetCount(); ++i)
     {
-      mtl.AppendFormat("newmtl m{}_{}\n", i, MaterialNameOf(materials[i]));
+      mtl.AppendFormat("newmtl m{}_{}\n", i, materialNames[i]);
       mtl.AppendFormat("# plasma-material {}\n", materials[i]);
       mtl.Append("Kd 0.8 0.8 0.8\nKs 0 0 0\nd 1\nillum 1\n\n");
     }
@@ -485,6 +461,7 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     const plDocumentObject* m_pMeshComponent = nullptr;
     plEditableMesh m_Mesh;
     plDynamicArray<plString> m_Materials;
+    plBrushFaceAttributeMap m_FaceData;
   };
 
   plDynamicArray<Conversion> conversions;
@@ -624,6 +601,17 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
 
     // split UV seams share positions again, so the brush edits as one surface
     plMeshOps::WeldByDistance(mesh, 0.0001f);
+
+    // the imported layout's cuts become seams, so a later unwrap keeps the same islands
+    if (bHasUV)
+    {
+      plMeshUVLayout layout;
+      plMeshUV::ComputeLayout(mesh, nullptr, layout);
+
+      plHashSet<plUInt64> seams;
+      plMeshUV::SeamsFromLayout(mesh, layout, seams);
+      plBrushSeams::Replace(conv.m_FaceData, seams);
+    }
   }
 
   if (conversions.IsEmpty())
@@ -652,6 +640,13 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     conv.m_Mesh.ToDataBuffer(blob);
     SetProperty(pHistory, brush, "Shape", static_cast<plInt64>(plBrushShape::Editable));
     SetProperty(pHistory, brush, "StoredMesh", blob);
+
+    if (!conv.m_FaceData.IsEmpty())
+    {
+      plDataBuffer faceData;
+      plBrushFaceAttributeCodec::Write(conv.m_FaceData, faceData);
+      SetProperty(pHistory, brush, "FaceData", faceData);
+    }
 
     // imported meshes carry their own normals; hard 0 would facet curved models
     SetProperty(pHistory, brush, "SmoothingAngle", plAngle::MakeFromDegree(60.0f));

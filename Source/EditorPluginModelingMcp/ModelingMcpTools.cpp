@@ -8,6 +8,8 @@
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
 #include <EditorPluginModeling/Brush/BrushExport.h>
 #include <EditorPluginModeling/Brush/BrushPicking.h>
+#include <EditorPluginModeling/Brush/BrushUVCommands.h>
+#include <EditorPluginModeling/UV/ModelingUvEditor.h>
 #include <ModelingPlugin/Modeling/MeshCSG.h>
 #include <ModelingPlugin/Modeling/MeshOps.h>
 #include <ModelingPlugin/Modeling/MeshTopology.h>
@@ -37,6 +39,7 @@ private:
   void MeshOp(const plVariantDictionary& args, plMcpToolResult& out_result);
   void Tool(const plVariantDictionary& args, plMcpToolResult& out_result);
   void Export(const plVariantDictionary& args, plMcpToolResult& out_result);
+  void Uv(const plVariantDictionary& args, plMcpToolResult& out_result);
 };
 
 // clang-format off
@@ -236,6 +239,17 @@ void plMcpModelingTool::GetSupportedTools(plDynamicArray<plMcpToolDesc>& out_too
     d.m_sDescription = "Getting geometry out and in: obj (write 'brushes' to an OBJ+MTL, optional 'path'), bake (each brush to Blockout/*.obj + mesh asset; 'replace' swaps the brush for a mesh component), convert_greybox (every Grey Boxing object in the scene becomes a brush), mesh_to_brush ('objects' with mesh components become brushes). Returns what was written.";
     d.m_sInputSchema = R"({"type":"object","properties":{)" PL_MODELING_DOC R"(,"operation":{"type":"string"},"brushes":)" PL_MODELING_STRINGS R"(,"objects":)" PL_MODELING_STRINGS R"(,"path":{"type":"string"},"replace":{"type":"boolean"}},"required":["document","operation"]})";
   }
+  {
+    plMcpToolDesc& d = out_tools.ExpandAndGetRef();
+    d.m_sName = "modeling_uv";
+    d.m_sDescription = "UVs of a brush. 'operation': info (counts, seams, stretch; 'includeUVs' adds each rendered face's corner UVs), unwrap, auto_unwrap (marks seams automatically first), "
+                       "project ('projection' box|planar|cylinder), pack ('resolution', 'margin' texels, 'rotate'), reset (back to the default projection), mark_seams / clear_seams ('edges' "
+                       "[[v0, v1], ...] as vertex index pairs of the authored mesh from modeling_brush_info), seams_from_hard_edges, clear_all_seams, open_editor (shows or hides the UV Editor panel). "
+                       "'faceIds' limits unwrap, auto_unwrap, project, pack and reset to those faces. Every change is one undo step; results are stored per face id and survive cuts, baking and OBJ export.";
+    d.m_sInputSchema = R"({"type":"object","properties":{)" PL_MODELING_DOC "," PL_MODELING_BRUSH R"(,"operation":{"type":"string"},"faceIds":)" PL_MODELING_NUMBERS
+      R"(,"projection":{"type":"string"},"resolution":{"type":"number"},"margin":{"type":"number"},"rotate":{"type":"boolean"},"edges":{"type":"array","items":)" PL_MODELING_NUMBERS
+      R"(},"includeUVs":{"type":"boolean"}},"required":["document","operation"]})";
+  }
 }
 
 void plMcpModelingTool::Execute(plStringView sToolName, const plVariantDictionary& arguments, plMcpToolResult& out_result)
@@ -258,6 +272,8 @@ void plMcpModelingTool::Execute(plStringView sToolName, const plVariantDictionar
     Tool(arguments, out_result);
   else if (sToolName == "modeling_export")
     Export(arguments, out_result);
+  else if (sToolName == "modeling_uv")
+    Uv(arguments, out_result);
 }
 
 void plMcpModelingTool::View(const plVariantDictionary& args, plMcpToolResult& out_result)
@@ -967,5 +983,190 @@ void plMcpModelingTool::Export(const plVariantDictionary& args, plMcpToolResult&
   }
 }
 
+void plMcpModelingTool::Uv(const plVariantDictionary& args, plMcpToolResult& out_result)
+{
+  plDocument* pDocument = FindOpenDocument(plMcpJson::GetString(args, "document"));
+  const plStringView sOperation = plMcpJson::GetString(args, "operation");
+
+  if (pDocument == nullptr)
+  {
+    out_result.SetError("Needs an open scene 'document'.");
+    return;
+  }
+
+  if (sOperation == "open_editor")
+  {
+    plGameObjectDocument* pGameDoc = plDynamicCast<plGameObjectDocument*>(pDocument);
+    if (pGameDoc == nullptr)
+    {
+      out_result.SetError("The document is not a scene.");
+      return;
+    }
+
+    plModelingUvEditor::Toggle(pGameDoc);
+
+    plMcpJsonWriter writer;
+    writer.BeginObject();
+    writer.AddVariableBool("success", true);
+    writer.AddVariableBool("open", plModelingUvEditor::IsOpen(pGameDoc));
+    writer.EndObject();
+    out_result.m_sText = writer.GetResult();
+    return;
+  }
+
+  const plDocumentObject* pBrush = ResolveBrush(pDocument, plMcpJson::GetString(args, "brush"));
+  if (pBrush == nullptr)
+  {
+    out_result.SetError("Needs a 'brush' guid (the brush component or its game object).");
+    return;
+  }
+
+  plHashSet<plUInt32> faceIds;
+  GetUIntSet(args, "faceIds", faceIds);
+
+  if (sOperation == "info")
+  {
+    plBrushUVState state;
+    if (plBrushUVCommands::Load(pBrush, state).Failed())
+    {
+      out_result.SetError("The brush's stored mesh is damaged.");
+      return;
+    }
+
+    plBrushUVReport report;
+    plBrushUVCommands::Report(state, report);
+
+    plMeshUVIslands islands;
+    plMeshUV::BuildLayoutIslands(state.m_Mesh, state.m_Layout, islands);
+
+    plHashSet<plUInt64> seamEdges;
+    plEditableMesh base;
+    plBrushPicking::BuildMeshFromObject(pBrush, base).IgnoreResult();
+    plBrushUVCommands::GetSeamEdges(pBrush, base, seamEdges);
+
+    plMcpJsonWriter writer;
+    writer.BeginObject();
+    writer.AddVariableUInt32("unwrappedFaces", report.m_uiUnwrappedFaces);
+    writer.AddVariableUInt32("projectedFaces", report.m_uiProjectedFaces);
+    writer.AddVariableUInt32("staleFaces", report.m_uiStaleFaces);
+    writer.AddVariableUInt32("mirroredFaces", report.m_uiMirroredFaces);
+    writer.AddVariableUInt32("overlappingIslandPairs", report.m_uiOverlappingIslandPairs);
+    writer.AddVariableUInt32("islands", islands.m_Faces.GetCount());
+    writer.AddVariableUInt32("seams", report.m_uiSeams);
+    writer.AddVariableFloat("maxStretch", report.m_fMaxStretch);
+    writer.AddVariableBool("worldSpaceTiling", state.m_bWorldSpaceTiling);
+
+    // seam edges sorted, so two calls on the same brush answer the same
+    plDynamicArray<plUInt64> sortedSeams;
+    for (plUInt64 uiEdge : seamEdges)
+      sortedSeams.PushBack(uiEdge);
+    sortedSeams.Sort();
+
+    writer.BeginArray("seamEdges");
+    for (plUInt64 uiEdge : sortedSeams)
+    {
+      writer.BeginArray();
+      writer.WriteUInt32(static_cast<plUInt32>(uiEdge & 0xFFFFFFFF));
+      writer.WriteUInt32(static_cast<plUInt32>(uiEdge >> 32));
+      writer.EndArray();
+    }
+    writer.EndArray();
+
+    if (plMcpJson::GetBool(args, "includeUVs", false))
+    {
+      writer.BeginArray("faces");
+      for (plUInt32 f = 0; f < state.m_Mesh.m_Faces.GetCount() && f < 512; ++f)
+      {
+        if (islands.m_IslandOfFace[f] == plInvalidIndex)
+          continue;
+
+        writer.BeginObject();
+        writer.AddVariableUInt32("id", state.m_Mesh.m_Faces[f].m_uiFaceId);
+        writer.AddVariableUInt32("island", islands.m_IslandOfFace[f]);
+        writer.BeginArray("uvs");
+        for (const plVec2& uv : state.m_Layout.m_FaceUVs[f])
+        {
+          writer.BeginArray();
+          writer.WriteFloat(uv.x);
+          writer.WriteFloat(uv.y);
+          writer.EndArray();
+        }
+        writer.EndArray();
+        writer.EndObject();
+      }
+      writer.EndArray();
+    }
+
+    writer.EndObject();
+    out_result.m_sText = writer.GetResult();
+    return;
+  }
+
+  plStatus status(PL_SUCCESS);
+
+  if (sOperation == "unwrap")
+  {
+    status = plBrushUVCommands::Unwrap(pDocument, pBrush, faceIds);
+  }
+  else if (sOperation == "auto_unwrap")
+  {
+    status = plBrushUVCommands::AutoUnwrap(pDocument, pBrush, faceIds);
+  }
+  else if (sOperation == "project")
+  {
+    const plStringView sProjection = plMcpJson::GetString(args, "projection", "box");
+    plMeshUVProjection::Enum projection = plMeshUVProjection::Box;
+    if (sProjection == "planar")
+      projection = plMeshUVProjection::Planar;
+    else if (sProjection == "cylinder")
+      projection = plMeshUVProjection::Cylinder;
+    else if (sProjection != "box")
+    {
+      out_result.SetError("'projection' is box, planar or cylinder.");
+      return;
+    }
+
+    status = plBrushUVCommands::Project(pDocument, pBrush, faceIds, projection);
+  }
+  else if (sOperation == "pack")
+  {
+    plMeshUVPackOptions options;
+    options.m_uiResolution = static_cast<plUInt32>(plMath::Clamp(GetNumber(args, "resolution", 1024.0), 16.0, 16384.0));
+    options.m_fMarginTexels = static_cast<float>(plMath::Clamp(GetNumber(args, "margin", 4.0), 0.0, 256.0));
+    options.m_bRotate = plMcpJson::GetBool(args, "rotate", true);
+    status = plBrushUVCommands::Pack(pDocument, pBrush, faceIds, options);
+  }
+  else if (sOperation == "reset")
+  {
+    status = plBrushUVCommands::Reset(pDocument, pBrush, faceIds);
+  }
+  else if (sOperation == "mark_seams" || sOperation == "clear_seams")
+  {
+    plHashSet<plUInt64> edges;
+    GetEdges(args, "edges", edges);
+    if (edges.IsEmpty())
+    {
+      out_result.SetError("Needs 'edges' as [[v0, v1], ...].");
+      return;
+    }
+
+    status = plBrushUVCommands::SetSeams(pDocument, pBrush, edges, sOperation == "mark_seams");
+  }
+  else if (sOperation == "seams_from_hard_edges")
+  {
+    status = plBrushUVCommands::SeamsFromHardEdges(pDocument, pBrush);
+  }
+  else if (sOperation == "clear_all_seams")
+  {
+    status = plBrushUVCommands::ClearSeams(pDocument, pBrush);
+  }
+  else
+  {
+    out_result.SetError("Unknown 'operation': info, unwrap, auto_unwrap, project, pack, reset, mark_seams, clear_seams, seams_from_hard_edges, clear_all_seams or open_editor.");
+    return;
+  }
+
+  Finish(out_result, status);
+}
 
 PL_STATICLINK_FILE(EditorPluginModelingMcp, EditorPluginModelingMcp_ModelingMcpTools);

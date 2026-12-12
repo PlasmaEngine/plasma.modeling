@@ -52,6 +52,7 @@ namespace plModelingPanelContent
     Texture,
     Output,
     Health,
+    Uv, ///< after Health: the open section is stored by index
     Count
   };
 

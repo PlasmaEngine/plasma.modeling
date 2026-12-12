@@ -59,6 +59,19 @@ struct plModelingCommand
     PivotToBottom,
     PivotToSelection,
     ToggleFaceGranularity,
+    UvUnwrap,
+    UvAutoUnwrap,
+    UvProjectBox,
+    UvProjectPlanar,
+    UvProjectCylinder,
+    UvPack,
+    UvReset,
+    UvMarkSeam,
+    UvClearSeam,
+    UvSeamsFromHardEdges,
+    UvClearAllSeams,
+    UvSelectSeams,
+    UvEditor,
 
     Count
   };

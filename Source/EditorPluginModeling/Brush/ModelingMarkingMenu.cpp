@@ -314,6 +314,7 @@ namespace
         { FillGroup(ref_sub, *pPanel, iGroup, iMode); }); };
     constexpr plInt32 iCsg = 2;
     constexpr plInt32 iPivot = 3;
+    constexpr plInt32 iUv = 4;
 
     plDynamicArray<MenuItem>& list = ref_menu.m_List;
 
@@ -336,6 +337,7 @@ namespace
         list.PushBack(command(Cmd::Scale));
         list.PushBack(group(iCsg));
         list.PushBack(group(iPivot));
+        list.PushBack(group(iUv));
         break;
       }
 
@@ -353,6 +355,7 @@ namespace
         list.PushBack(SubItem("Face Picking", [pPanel](Menu& ref_sub)
           { FillFacePicking(ref_sub, *pPanel); }));
         list.PushBack(group(iPivot));
+        list.PushBack(group(iUv));
         break;
       }
 
@@ -364,6 +367,7 @@ namespace
         Spread(ref_menu, ring);
         list.PushBack(command(Cmd::Decompose));
         list.PushBack(command(Cmd::BakeCuts));
+        list.PushBack(group(iUv));
         list.PushBack(SubItem("Output", [](Menu& ref_sub)
           { FillOutput(ref_sub); }));
         break;

@@ -6,19 +6,162 @@
 
 namespace
 {
+  /// A face with per-corner UVs as it was before an edit, so faces cut from it can take their UVs back.
+  struct UVPolygon
+  {
+    plUInt32 m_uiFaceId = 0;
+    plVec3 m_vNormal;
+    plVec3 m_vTangent;
+    plVec3 m_vBitangent;
+    plVec3 m_vOrigin;
+    float m_fTolerance = 0.0f;
+    plHybridArray<plVec2, 8> m_Local; ///< corners in the face plane
+    plHybridArray<plVec2, 8> m_UVs;
+  };
+
+  UVPolygon MakeUVPolygon(const plEditableMesh& mesh, plUInt32 uiFace)
+  {
+    const plBrushFace& face = mesh.m_Faces[uiFace];
+
+    UVPolygon poly;
+    poly.m_uiFaceId = face.m_uiFaceId;
+    poly.m_vNormal = mesh.ComputeFaceNormal(uiFace);
+    poly.m_vOrigin = mesh.m_Vertices[face.m_Corners[0]];
+    poly.m_vTangent = poly.m_vNormal.GetOrthogonalVector();
+    poly.m_vTangent.NormalizeIfNotZero(plVec3(1, 0, 0)).IgnoreResult();
+    poly.m_vBitangent = poly.m_vNormal.CrossRH(poly.m_vTangent);
+
+    float fExtent = 0.0f;
+    for (plUInt32 i = 0; i < face.m_Corners.GetCount(); ++i)
+    {
+      const plVec3 d = mesh.m_Vertices[face.m_Corners[i]] - poly.m_vOrigin;
+      poly.m_Local.PushBack(plVec2(d.Dot(poly.m_vTangent), d.Dot(poly.m_vBitangent)));
+      poly.m_UVs.PushBack(face.m_CornerUVs[i]);
+      fExtent = plMath::Max(fExtent, d.GetLength());
+    }
+
+    poly.m_fTolerance = 1e-4f * (1.0f + fExtent);
+    return poly;
+  }
+
+  /// The UV at a point of the polygon: exact at corners, linear along edges, mean value coordinates inside.
+  /// False when the point is off the polygon's plane or outside it.
+  bool SampleUVPolygon(const UVPolygon& poly, const plVec3& vPos, plVec2& out_vUV)
+  {
+    const plVec3 d = vPos - poly.m_vOrigin;
+
+    if (plMath::Abs(d.Dot(poly.m_vNormal)) > poly.m_fTolerance)
+      return false;
+
+    const plVec2 q(d.Dot(poly.m_vTangent), d.Dot(poly.m_vBitangent));
+    const plUInt32 n = poly.m_Local.GetCount();
+
+    for (plUInt32 i = 0; i < n; ++i)
+    {
+      if ((poly.m_Local[i] - q).GetLength() <= poly.m_fTolerance)
+      {
+        out_vUV = poly.m_UVs[i];
+        return true;
+      }
+    }
+
+    for (plUInt32 i = 0; i < n; ++i)
+    {
+      const plVec2 a = poly.m_Local[i];
+      const plVec2 e = poly.m_Local[(i + 1) % n] - a;
+      const float fLen2 = e.GetLengthSquared();
+
+      if (fLen2 < 1e-12f)
+        continue;
+
+      const float t = (q - a).Dot(e) / fLen2;
+
+      if (t >= 0.0f && t <= 1.0f && (a + e * t - q).GetLength() <= poly.m_fTolerance)
+      {
+        out_vUV = poly.m_UVs[i] + (poly.m_UVs[(i + 1) % n] - poly.m_UVs[i]) * t;
+        return true;
+      }
+    }
+
+    // inside (crossing number)
+    bool bInside = false;
+    for (plUInt32 i = 0, j = n - 1; i < n; j = i++)
+    {
+      const plVec2& a = poly.m_Local[i];
+      const plVec2& b = poly.m_Local[j];
+
+      if ((a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x)
+        bInside = !bInside;
+    }
+
+    if (!bInside)
+      return false;
+
+    // mean value coordinates (signed half-angle tangents, so concave polygons work too)
+    plHybridArray<double, 8> tanHalf;
+    tanHalf.SetCount(n);
+
+    for (plUInt32 i = 0; i < n; ++i)
+    {
+      const plVec2 di = poly.m_Local[i] - q;
+      const plVec2 dj = poly.m_Local[(i + 1) % n] - q;
+      const double fCross = static_cast<double>(di.x) * dj.y - static_cast<double>(di.y) * dj.x;
+      const double fDot = static_cast<double>(di.x) * dj.x + static_cast<double>(di.y) * dj.y;
+      tanHalf[i] = fCross / (static_cast<double>(di.GetLength()) * dj.GetLength() + fDot);
+    }
+
+    double fWeightSum = 0.0;
+    double u = 0.0, v = 0.0;
+
+    for (plUInt32 i = 0; i < n; ++i)
+    {
+      const double w = (tanHalf[(i + n - 1) % n] + tanHalf[i]) / (poly.m_Local[i] - q).GetLength();
+      fWeightSum += w;
+      u += w * poly.m_UVs[i].x;
+      v += w * poly.m_UVs[i].y;
+    }
+
+    if (plMath::Abs(fWeightSum) < 1e-20)
+      return false;
+
+    out_vUV = plVec2(static_cast<float>(u / fWeightSum), static_cast<float>(v / fWeightSum));
+    return out_vUV.IsValid();
+  }
+
+  /// A face whose per-corner UVs no longer line up with its corners: they are dropped and the face is
+  /// marked stale until FaceEditor::Finish finds them again.
+  void DropCornerUVs(plBrushFace& ref_face)
+  {
+    if ((ref_face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0)
+      ref_face.m_uiFlags |= plBrushFaceFlags::UVStale;
+
+    ref_face.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
+    ref_face.m_CornerUVs.Clear();
+  }
+
   /// Faces edited in place: a parallel shell index per face, applied with RebuildShells at the end.
   struct FaceEditor
   {
     plEditableMesh& m_Mesh;
     plDynamicArray<plUInt32> m_FaceShells;
+    plDynamicArray<UVPolygon> m_UVPolygons; ///< faces with per-corner UVs before the edit
 
     explicit FaceEditor(plEditableMesh& ref_mesh)
       : m_Mesh(ref_mesh)
     {
       plMeshOps::GetFaceShells(m_Mesh, m_FaceShells);
+
+      for (plUInt32 uiFace = 0; uiFace < m_Mesh.m_Faces.GetCount(); ++uiFace)
+      {
+        const plBrushFace& face = m_Mesh.m_Faces[uiFace];
+
+        if ((face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0 && face.m_CornerUVs.GetCount() == face.m_Corners.GetCount() && face.m_Corners.GetCount() >= 3)
+          m_UVPolygons.PushBack(MakeUVPolygon(m_Mesh, uiFace));
+      }
     }
 
-    /// A new face carrying the material, UV mapping and flags of pSource (copied before the append).
+    /// A new face carrying the material, UV mapping and flags of pSource (copied before the append). A face
+    /// cut from one with per-corner UVs is marked stale; Finish gives it UVs again where it lies on the source.
     plUInt32 AddFace(plArrayPtr<const plUInt32> corners, const plBrushFace& source, plUInt32 uiShell, plUInt32 uiFaceId)
     {
       const plBrushFace sourceCopy = source;
@@ -27,6 +170,8 @@ namespace
       face.m_uiFaceId = uiFaceId;
       face.m_uiMaterialSlot = sourceCopy.m_uiMaterialSlot;
       face.m_uiFlags = sourceCopy.m_uiFlags & ~(plBrushFaceFlags::ExplicitUV | plBrushFaceFlags::Internal);
+      if ((sourceCopy.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0)
+        face.m_uiFlags |= plBrushFaceFlags::UVStale;
       face.m_UV = sourceCopy.m_UV;
       face.m_Corners.SetCount(static_cast<plUInt16>(corners.GetCount()));
 
@@ -59,12 +204,72 @@ namespace
 
     void Finish()
     {
+      RestoreCornerUVs();
       plMeshOps::RebuildShells(m_Mesh, m_FaceShells);
       plMeshOps::RemoveUnusedVertices(m_Mesh);
 
       for (plBrushShell& shell : m_Mesh.m_Shells)
       {
         shell.m_bConvex = false; // informational; CSG re-checks convexity itself
+      }
+    }
+
+    /// Stale faces lying on a face that had per-corner UVs before the edit sample them from it (the same
+    /// face id first). Faces off every such face (extruded walls, bevel strips) stay stale and project.
+    void RestoreCornerUVs()
+    {
+      plHybridArray<plVec2, 8> uvs;
+
+      for (plBrushFace& face : m_Mesh.m_Faces)
+      {
+        if ((face.m_uiFlags & plBrushFaceFlags::UVStale) == 0)
+          continue;
+
+        if ((face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0 && face.m_CornerUVs.GetCount() == face.m_Corners.GetCount())
+        {
+          face.m_uiFlags &= ~plBrushFaceFlags::UVStale;
+          continue;
+        }
+
+        auto trySource = [&](const UVPolygon& poly)
+        {
+          uvs.Clear();
+          for (plUInt32 uiCorner : face.m_Corners)
+          {
+            plVec2 uv;
+            if (!SampleUVPolygon(poly, m_Mesh.m_Vertices[uiCorner], uv))
+              return false;
+            uvs.PushBack(uv);
+          }
+          return true;
+        };
+
+        bool bFound = false;
+
+        for (plUInt32 pass = 0; pass < 2 && !bFound; ++pass)
+        {
+          for (const UVPolygon& poly : m_UVPolygons)
+          {
+            if ((pass == 0) != (poly.m_uiFaceId == face.m_uiFaceId))
+              continue;
+
+            if (trySource(poly))
+            {
+              bFound = true;
+              break;
+            }
+          }
+        }
+
+        if (!bFound)
+          continue;
+
+        face.m_CornerUVs.SetCount(static_cast<plUInt16>(uvs.GetCount()));
+        for (plUInt32 i = 0; i < uvs.GetCount(); ++i)
+          face.m_CornerUVs[i] = uvs[i];
+
+        face.m_uiFlags |= plBrushFaceFlags::ExplicitUV;
+        face.m_uiFlags &= ~plBrushFaceFlags::UVStale;
       }
     }
   };
@@ -132,10 +337,7 @@ namespace
 
       // explicit UVs no longer line up with the corners
       if (face.m_Corners.GetCount() != n)
-      {
-        face.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-        face.m_CornerUVs.Clear();
-      }
+        DropCornerUVs(face);
     }
   }
 
@@ -667,8 +869,7 @@ plStatus plMeshOps::Inset(plEditableMesh& inout_mesh, const plHashSet<plUInt32>&
     for (plUInt32 i = 0; i < n; ++i)
       face.m_Corners[i] = inner[i];
 
-    face.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-    face.m_CornerUVs.Clear();
+    DropCornerUVs(face);
   }
 
   editor.Finish();
@@ -769,8 +970,7 @@ plStatus plMeshOps::Subdivide(plEditableMesh& inout_mesh, const plHashSet<plUInt
         face.m_Corners.SetCount(4);
         for (plUInt32 k = 0; k < 4; ++k)
           face.m_Corners[k] = quad[k];
-        face.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-        face.m_CornerUVs.Clear();
+        DropCornerUVs(face);
       }
       else
       {
@@ -1144,6 +1344,7 @@ plStatus plMeshOps::Bevel(plEditableMesh& inout_mesh, plArrayPtr<const plUInt64>
         reversed.PushBack(profileA[k - 1]);
 
       ReplaceCorner(mesh.m_Faces[f3], e.a, reversed.GetArrayPtr());
+      DropCornerUVs(mesh.m_Faces[f3]);
     }
 
     // the third face at b runs q -> b -> s: b becomes the profile from the f1 side to the f2 side
@@ -1154,13 +1355,11 @@ plStatus plMeshOps::Bevel(plEditableMesh& inout_mesh, plArrayPtr<const plUInt64>
         continue;
 
       ReplaceCorner(mesh.m_Faces[f4], e.b, profileB.GetArrayPtr());
+      DropCornerUVs(mesh.m_Faces[f4]);
     }
 
     for (plUInt32 uiFace : {f1, f2})
-    {
-      mesh.m_Faces[uiFace].m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-      mesh.m_Faces[uiFace].m_CornerUVs.Clear();
-    }
+      DropCornerUVs(mesh.m_Faces[uiFace]);
 
     // the chamfer strip
     const plBrushFace sourceFace = mesh.m_Faces[f1];
@@ -1293,8 +1492,7 @@ plStatus plMeshOps::LoopCut(plEditableMesh& inout_mesh, plUInt32 uiV0, plUInt32 
         face.m_Corners.SetCount(4);
         for (plUInt32 i = 0; i < 4; ++i)
           face.m_Corners[i] = sub[i];
-        face.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-        face.m_CornerUVs.Clear();
+        DropCornerUVs(face);
       }
       else
       {
@@ -1443,8 +1641,7 @@ plStatus plMeshOps::Connect(plEditableMesh& inout_mesh, plUInt32 uiV0, plUInt32 
     target.m_Corners.SetCount(static_cast<plUInt16>(first.GetCount()));
     for (plUInt32 i = 0; i < first.GetCount(); ++i)
       target.m_Corners[i] = first[i];
-    target.m_uiFlags &= ~plBrushFaceFlags::ExplicitUV;
-    target.m_CornerUVs.Clear();
+    DropCornerUVs(target);
 
     editor.AddFace(second.GetArrayPtr(), source, editor.m_FaceShells[f], editor.NewFaceId());
     editor.Finish();

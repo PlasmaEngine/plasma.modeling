@@ -20,7 +20,11 @@ class plColor;
 ///
 /// World-aligned faces derive their projection axes from the face normal at mesh generation time, so
 /// tiling runs seamlessly across adjacent brushes without authored UVs. Face-aligned (explicit) axes
-/// are stored for later editing phases. UV = (dot(pos, uAxis), dot(pos, vAxis)) * scale + offset.
+/// are authored or written by the UV tools. UV = (dot(pos, uAxis), dot(pos, vAxis)) * scale + offset.
+///
+/// With free axes this is a general affine map from the face plane to UV, which is what an unwrap
+/// writes: unwrapped faces set m_bBrushSpace, so they evaluate in brush space whatever the brush's
+/// Texture Lock says and the layout follows the brush.
 struct PL_MODELINGPLUGIN_DLL plBrushFaceUV
 {
   plVec3 m_vUAxis = plVec3(1, 0, 0);
@@ -29,6 +33,7 @@ struct PL_MODELINGPLUGIN_DLL plBrushFaceUV
   plVec2 m_vScale = plVec2(1, 1); ///< texture repeats per world unit
   plAngle m_Rotation;
   bool m_bWorldAligned = true;
+  bool m_bBrushSpace = false; ///< evaluate in brush space even when the brush tiles in world space (unwrapped layouts)
 };
 
 /// \brief Face id ranges. Ids below c_uiDerivedBit come from generators and the mesh's own counter;
@@ -51,6 +56,7 @@ struct plBrushFaceFlags
     HardEdges = PL_BIT(0),  ///< never shares smoothed normals with neighbours
     ExplicitUV = PL_BIT(1), ///< m_CornerUVs are authoritative instead of the projection
     Internal = PL_BIT(2),   ///< closes a shell for CSG but lies inside the solid: never rendered, collided or picked
+    UVStale = PL_BIT(3),    ///< an edit could not carry this face's corner UVs over, so it fell back to its projection
   };
 };
 

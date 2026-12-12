@@ -355,3 +355,102 @@ PL_CREATE_SIMPLE_TEST(MeshOps, Surfaces)
   PL_TEST_BOOL(surfaceOf[e] != surfaceOf[a]);
   PL_TEST_BOOL(surfaceOf[f] != surfaceOf[a]);
 }
+
+namespace
+{
+  /// A box whose every face carries per-corner UVs (its projection, frozen).
+  plEditableMesh MakeExplicitUVBox()
+  {
+    plEditableMesh box = MakeBox(plVec3(-1), plVec3(1));
+    box.ConvertToExplicitUVs();
+    return box;
+  }
+
+  /// Every face with per-corner UVs matches the projection it was frozen from (the box's faces are
+  /// affine, so UVs sampled from them are exact); returns how many faces are left stale.
+  plUInt32 CheckCornerUVs(const plEditableMesh& mesh)
+  {
+    plUInt32 uiStale = 0;
+
+    for (plUInt32 uiFace = 0; uiFace < mesh.m_Faces.GetCount(); ++uiFace)
+    {
+      const plBrushFace& face = mesh.m_Faces[uiFace];
+
+      if ((face.m_uiFlags & plBrushFaceFlags::UVStale) != 0)
+      {
+        ++uiStale;
+        PL_TEST_BOOL((face.m_uiFlags & plBrushFaceFlags::ExplicitUV) == 0);
+        continue;
+      }
+
+      PL_TEST_BOOL((face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0);
+      PL_TEST_INT(face.m_CornerUVs.GetCount(), face.m_Corners.GetCount());
+
+      if (face.m_CornerUVs.GetCount() != face.m_Corners.GetCount())
+        continue;
+
+      plVec3 vU, vV;
+      mesh.GetFaceUVAxes(uiFace, mesh.ComputeFaceNormal(uiFace), vU, vV);
+
+      for (plUInt32 c = 0; c < face.m_Corners.GetCount(); ++c)
+      {
+        const plVec2 vExpected = plEditableMesh::ComputeProjectedUV(face.m_UV, vU, vV, mesh.m_Vertices[face.m_Corners[c]]);
+        PL_TEST_VEC2(face.m_CornerUVs[c], vExpected, 1e-4f);
+      }
+    }
+
+    return uiStale;
+  }
+} // namespace
+
+PL_CREATE_SIMPLE_TEST(MeshOps, CornerUVsSurviveEdits)
+{
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Loop cut")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    const plUInt32 v0 = FindVertex(box, plVec3(-1, -1, 1));
+    const plUInt32 v1 = FindVertex(box, plVec3(1, -1, 1));
+    PL_TEST_BOOL(plMeshOps::LoopCut(box, v0, v1, 2, 0.5f).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 0);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Subdivide")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    PL_TEST_BOOL(plMeshOps::Subdivide(box, Ids({c_uiTop})).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 0);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Inset")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    PL_TEST_BOOL(plMeshOps::Inset(box, Ids({c_uiTop}), 0.3f).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 0);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Connect")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    const plUInt32 v0 = FindVertex(box, plVec3(-1, -1, 1));
+    const plUInt32 v1 = FindVertex(box, plVec3(1, 1, 1));
+    PL_TEST_BOOL(plMeshOps::Connect(box, v0, v1).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 0);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Bevel: the strip is new surface, the rest keeps its UVs")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    const plUInt32 v0 = FindVertex(box, plVec3(1, -1, 1));
+    const plUInt32 v1 = FindVertex(box, plVec3(1, 1, 1));
+    const plUInt64 uiEdge = plMeshTopology::MakeKey(v0, v1);
+    PL_TEST_BOOL(plMeshOps::Bevel(box, plArrayPtr<const plUInt64>(&uiEdge, 1), 0.2f, 3).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 3);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Extrude: the walls are new surface")
+  {
+    plEditableMesh box = MakeExplicitUVBox();
+    PL_TEST_BOOL(plMeshOps::Extrude(box, Ids({c_uiTop}), 0.5f, true).Succeeded());
+    PL_TEST_INT(CheckCornerUVs(box), 4);
+  }
+}

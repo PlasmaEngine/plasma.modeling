@@ -13,6 +13,7 @@
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
 #include <EditorPluginModeling/Brush/BrushPicking.h>
 #include <EditorPluginModeling/Brush/BrushToolContext.h>
+#include <EditorPluginModeling/Brush/BrushUVCommands.h>
 #include <EditorPluginModeling/Brush/EngineBrushOverlays.h>
 #include <Foundation/Math/Intersection.h>
 #include <Foundation/Utilities/GraphicsUtils.h>
@@ -42,6 +43,7 @@ plBrushToolContext::plBrushToolContext()
   m_hHoverLines.ConfigureHandle(this, plEngineGizmoHandleType::CustomLines, plColorLinearUB(235, 240, 250), plGizmoFlags::OnTop | plGizmoFlags::ShowInOrtho);
   m_hMarquee.ConfigureHandle(nullptr, plEngineGizmoHandleType::LineBox, plColor::LightSkyBlue, plGizmoFlags::ShowInOrtho | plGizmoFlags::OnTop);
   m_hClipLines.ConfigureHandle(this, plEngineGizmoHandleType::CustomLines, plColorLinearUB(240, 170, 60), plGizmoFlags::OnTop | plGizmoFlags::ShowInOrtho);
+  m_hSeamLines.ConfigureHandle(this, plEngineGizmoHandleType::CustomLines, plColorLinearUB(240, 70, 70), plGizmoFlags::OnTop | plGizmoFlags::ShowInOrtho);
 
   m_TranslateGizmo.m_GizmoEvents.AddEventHandler(plMakeDelegate(&plBrushToolContext::GizmoEventHandler, this));
   m_RotateGizmo.m_GizmoEvents.AddEventHandler(plMakeDelegate(&plBrushToolContext::GizmoEventHandler, this));
@@ -157,6 +159,7 @@ void plBrushToolContext::OnSetOwner(plEngineDocumentWindow* pOwnerWindow, plEngi
   pOwnerWindow->GetDocument()->AddSyncObject(&m_hFaceWireLines);
   pOwnerWindow->GetDocument()->AddSyncObject(&m_hMarquee);
   pOwnerWindow->GetDocument()->AddSyncObject(&m_hClipLines);
+  pOwnerWindow->GetDocument()->AddSyncObject(&m_hSeamLines);
 
   m_TranslateGizmo.SetOwner(pOwnerWindow, nullptr);
   m_RotateGizmo.SetOwner(pOwnerWindow, nullptr);
@@ -237,6 +240,24 @@ bool plBrushToolContext::RebuildBaseMesh()
     return false;
 
   m_ObjectTransform = m_pDocument->GetGlobalTransform(pOwner);
+
+  // the UV seams on the authored edges, drawn in the sub-object modes
+  {
+    plHashSet<plUInt64> seamEdges;
+    plBrushUVCommands::GetSeamEdges(pComponent, m_BaseMesh, seamEdges);
+
+    m_SeamLines.Clear();
+    for (plUInt64 uiEdge : seamEdges)
+    {
+      const plUInt32 uiV0 = static_cast<plUInt32>(uiEdge >> 32);
+      const plUInt32 uiV1 = static_cast<plUInt32>(uiEdge & 0xFFFFFFFF);
+      if (uiV0 < m_BaseMesh.m_Vertices.GetCount() && uiV1 < m_BaseMesh.m_Vertices.GetCount())
+      {
+        m_SeamLines.PushBack(m_BaseMesh.m_Vertices[uiV0]);
+        m_SeamLines.PushBack(m_BaseMesh.m_Vertices[uiV1]);
+      }
+    }
+  }
 
   // parameter edits between clicks can change the vertex count — stale indices must not survive
   const plUInt32 uiVertexCount = m_BaseMesh.m_Vertices.GetCount();
@@ -2836,6 +2857,16 @@ bool plBrushToolContext::WantsKey(const plEditorInputEvent& e) const
       case plModelingCommand::EditPivot:
       case plModelingCommand::PivotToCenter:
       case plModelingCommand::PivotToBottom:
+      case plModelingCommand::UvUnwrap:
+      case plModelingCommand::UvAutoUnwrap:
+      case plModelingCommand::UvProjectBox:
+      case plModelingCommand::UvProjectPlanar:
+      case plModelingCommand::UvProjectCylinder:
+      case plModelingCommand::UvPack:
+      case plModelingCommand::UvReset:
+      case plModelingCommand::UvSeamsFromHardEdges:
+      case plModelingCommand::UvClearAllSeams:
+      case plModelingCommand::UvEditor:
         return true;
       default:
         return false;
@@ -3729,6 +3760,7 @@ void plBrushToolContext::ClearOverlays()
   m_hHoverLines.SetVisible(false);
   m_hSelectionLines.SetVisible(false);
   m_hFaceWireLines.SetVisible(false);
+  m_hSeamLines.SetVisible(false);
 
   HideElementHandles();
 }
@@ -3770,6 +3802,18 @@ void plBrushToolContext::UpdateOverlays()
   }
 
   m_hHoverLines.SetVisible(false);
+
+  // seams in red, under the selection accents (a selected seam edge draws in the selection colour on top)
+  if (m_SeamLines.IsEmpty() || m_SubMode == plBrushSubMode::Vertex)
+  {
+    m_hSeamLines.SetVisible(false);
+  }
+  else
+  {
+    m_hSeamLines.SetLines(m_SeamLines);
+    m_hSeamLines.SetTransformation(m_ObjectTransform);
+    m_hSeamLines.SetVisible(true);
+  }
 
   // selection accents: selected edges as brand lines, selected faces as their outline (their triangles
   // are drawn on top, below)

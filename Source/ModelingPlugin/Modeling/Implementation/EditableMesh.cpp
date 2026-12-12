@@ -299,9 +299,12 @@ void plEditableMesh::ConvertToExplicitUVs(const plTransform* pUVSpace)
     plVec3 vU, vV;
     GetFaceUVAxes(uiFace, vNormal, vU, vV);
 
-    if (pUVSpace && face.m_UV.m_bWorldAligned)
+    // unwrapped layouts follow the brush: they ignore the world-space UV transform
+    const plTransform* pFaceUVSpace = face.m_UV.m_bBrushSpace ? nullptr : pUVSpace;
+
+    if (pFaceUVSpace && face.m_UV.m_bWorldAligned)
     {
-      const plVec3 vWorldNormal = pUVSpace->TransformDirection(vNormal).GetNormalized();
+      const plVec3 vWorldNormal = pFaceUVSpace->TransformDirection(vNormal).GetNormalized();
       GetWorldAlignedUVAxes(vWorldNormal, vU, vV);
 
       if (face.m_UV.m_Rotation != plAngle())
@@ -317,10 +320,11 @@ void plEditableMesh::ConvertToExplicitUVs(const plTransform* pUVSpace)
     for (plUInt32 i = 0; i < face.m_Corners.GetCount(); ++i)
     {
       const plVec3& vPos = m_Vertices[face.m_Corners[i]];
-      face.m_CornerUVs[i] = ComputeProjectedUV(face.m_UV, vU, vV, pUVSpace ? pUVSpace->TransformPosition(vPos) : vPos);
+      face.m_CornerUVs[i] = ComputeProjectedUV(face.m_UV, vU, vV, pFaceUVSpace ? pFaceUVSpace->TransformPosition(vPos) : vPos);
     }
 
     face.m_uiFlags |= plBrushFaceFlags::ExplicitUV;
+    face.m_uiFlags &= ~plBrushFaceFlags::UVStale;
   }
 }
 
@@ -595,6 +599,9 @@ void plEditableMesh::BuildRenderGeometry(plGeometry& out_geom, plDynamicArray<pl
       plVec3 vUAxis, vVAxis;
       GetFaceUVAxes(uiFace, vNormal, vUAxis, vVAxis);
 
+      // unwrapped layouts follow the brush: they ignore the world-space UV transform
+      const plTransform* pFaceUVSpace = face.m_UV.m_bBrushSpace ? nullptr : pUVSpace;
+
       geomIndices.Clear();
 
       for (plUInt32 i = 0; i < face.m_Corners.GetCount(); ++i)
@@ -632,17 +639,17 @@ void plEditableMesh::BuildRenderGeometry(plGeometry& out_geom, plDynamicArray<pl
         }
         else
         {
-          const plVec3 vUVPos = pUVSpace ? pUVSpace->TransformPosition(vPos) : vPos;
+          const plVec3 vUVPos = pFaceUVSpace ? pFaceUVSpace->TransformPosition(vPos) : vPos;
           plVec3 vU = vUAxis, vV = vVAxis;
 
-          if (pUVSpace && face.m_UV.m_bWorldAligned)
+          if (pFaceUVSpace && face.m_UV.m_bWorldAligned)
           {
             // world-space tiling: pick the projection from the world normal
-            GetWorldAlignedUVAxes(pUVSpace->TransformDirection(vNormal).GetNormalized(), vU, vV);
+            GetWorldAlignedUVAxes(pFaceUVSpace->TransformDirection(vNormal).GetNormalized(), vU, vV);
 
             if (face.m_UV.m_Rotation != plAngle())
             {
-              const plMat3 rot = plMat3::MakeAxisRotation(pUVSpace->TransformDirection(vNormal).GetNormalized(), face.m_UV.m_Rotation);
+              const plMat3 rot = plMat3::MakeAxisRotation(pFaceUVSpace->TransformDirection(vNormal).GetNormalized(), face.m_UV.m_Rotation);
               vU = rot * vU;
               vV = rot * vV;
             }
@@ -675,8 +682,8 @@ void plEditableMesh::BuildRenderGeometry(plGeometry& out_geom, plDynamicArray<pl
 }
 
 // Versioned, append-only. The blob travels through the document mirror and undo, so old data must
-// always load. v2: 16-bit corner counts, face flags, explicit per-corner UVs.
-constexpr plUInt8 c_uiMeshFormatVersion = 2;
+// always load. v2: 16-bit corner counts, face flags, explicit per-corner UVs. v3: brush-space UV maps.
+constexpr plUInt8 c_uiMeshFormatVersion = 3;
 
 // sanity limits for untrusted blobs — far above anything a brush reaches
 constexpr plUInt32 c_uiMaxVertices = 4 * 1024 * 1024;
@@ -713,6 +720,7 @@ void plEditableMesh::Serialize(plStreamWriter& inout_stream) const
     inout_stream << face.m_UV.m_vScale;
     inout_stream << face.m_UV.m_Rotation;
     inout_stream << face.m_UV.m_bWorldAligned;
+    inout_stream << face.m_UV.m_bBrushSpace;
 
     if (bExplicitUV)
     {
@@ -825,6 +833,11 @@ plResult plEditableMesh::Deserialize(plStreamReader& inout_stream)
     face.m_UV.m_Rotation = plAngle::MakeFromRadian(fRotationRad);
 
     readBool(face.m_UV.m_bWorldAligned);
+
+    if (uiVersion >= 3)
+    {
+      readBool(face.m_UV.m_bBrushSpace);
+    }
 
     if ((face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0)
     {
