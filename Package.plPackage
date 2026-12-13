@@ -28,6 +28,8 @@ PackageInfo
 	string %Category{"Tools"}
 	string %Description{"In-editor level modeling. Draw brushes (box, ramp, column, stairs, arch, spiral) directly in the level with the Brush tool, edit their vertices, edges and faces with polygon operations, carve doorways and windows with live cutters, and give every face its own material and texture projection. The geometry renders, collides, occludes and bakes into the navmesh with no asset files involved, and scene export merges it into optimised meshes.
 
+Brushes can be UV unwrapped along marked seams or automatically, projected, and packed, and the UV Editor panel moves, turns and scales their islands with transform gizmos. Unwrapped layouts survive CSG cuts, baking to mesh assets and OBJ export.
+
 Also converts Grey Boxing shapes and meshes into brushes, exports to OBJ, bakes brushes into mesh assets, and exposes its tools to MCP clients when plasma.mcp is installed."}
 	string %Icon{"Branding/ModelingIcon.png"}
 	string %Banner{"Branding/ModelingBanner.png"}

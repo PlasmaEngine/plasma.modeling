@@ -31,11 +31,15 @@ namespace
 
   const Cmd::Enum c_PivotCommands[] = {Cmd::EditPivot, Cmd::PivotToCenter, Cmd::PivotToBottom, Cmd::PivotToSelection};
 
+  const Cmd::Enum c_UvCommands[] = {Cmd::UvEditor, Cmd::UvUnwrap, Cmd::UvAutoUnwrap, Cmd::UvPack, Cmd::UvProjectBox, Cmd::UvProjectPlanar, Cmd::UvProjectCylinder, Cmd::UvReset,
+    Cmd::UvMarkSeam, Cmd::UvClearSeam, Cmd::UvSelectSeams, Cmd::UvSeamsFromHardEdges, Cmd::UvClearAllSeams};
+
   const plModelingPanelContent::CommandGroup c_Groups[] = {
     {"Select", c_SelectCommands},
     {"Edit", c_EditCommands},
     {"CSG", c_CsgCommands},
     {"Pivot", c_PivotCommands},
+    {"UV", c_UvCommands},
   };
 
   const plModelingPanelContent::JustifyMode c_Justify[] = {
@@ -117,6 +121,19 @@ const char* plModelingPanelContent::GetCommandIcon(plModelingCommand::Enum cmd)
     case Cmd::PivotToCenter: return "PivotCenter";
     case Cmd::PivotToBottom: return "PivotBottom";
     case Cmd::PivotToSelection: return "PivotSelection";
+    case Cmd::UvUnwrap: return "UvUnwrap";
+    case Cmd::UvAutoUnwrap: return "UvAutoUnwrap";
+    case Cmd::UvProjectBox: return "UvProjectBox";
+    case Cmd::UvProjectPlanar: return "UvProjectPlanar";
+    case Cmd::UvProjectCylinder: return "UvProjectCylinder";
+    case Cmd::UvPack: return "UvPack";
+    case Cmd::UvReset: return "UvReset";
+    case Cmd::UvMarkSeam: return "UvMarkSeam";
+    case Cmd::UvClearSeam: return "UvClearSeam";
+    case Cmd::UvSeamsFromHardEdges: return "UvSeamsFromHardEdges";
+    case Cmd::UvClearAllSeams: return "UvClearAllSeams";
+    case Cmd::UvSelectSeams: return "UvSelectSeams";
+    case Cmd::UvEditor: return "UvEditor";
     default: return nullptr;
       // clang-format on
   }
@@ -135,6 +152,7 @@ const char* plModelingPanelContent::GetSectionTitle(Section section)
     case Section::Texture: return "Texture";
     case Section::Output: return "Output";
     case Section::Health: return "Health";
+    case Section::Uv: return "UV";
     default: return "";
       // clang-format on
   }
@@ -142,15 +160,17 @@ const char* plModelingPanelContent::GetSectionTitle(Section section)
 
 plArrayPtr<const plModelingPanelContent::Section> plModelingPanelContent::GetModeSections(plInt32 iMode)
 {
-  static const Section s_Object[] = {Section::Draw, Section::Csg, Section::Pivot, Section::Output};
-  static const Section s_VertexEdge[] = {Section::Select, Section::Edit};
-  static const Section s_Face[] = {Section::Select, Section::Edit, Section::Csg, Section::Texture};
+  static const Section s_Object[] = {Section::Draw, Section::Csg, Section::Pivot, Section::Uv, Section::Output};
+  static const Section s_Vertex[] = {Section::Select, Section::Edit};
+  static const Section s_Edge[] = {Section::Select, Section::Edit, Section::Uv};
+  static const Section s_Face[] = {Section::Select, Section::Edit, Section::Csg, Section::Texture, Section::Uv};
 
   switch (iMode)
   {
     case plBrushSubMode::Vertex:
+      return s_Vertex;
     case plBrushSubMode::Edge:
-      return s_VertexEdge;
+      return s_Edge;
     case plBrushSubMode::Face:
       return s_Face;
     default:
@@ -175,6 +195,8 @@ plInt32 plModelingPanelContent::GetSectionGroup(Section section)
       return 2;
     case Section::Pivot:
       return 3;
+    case Section::Uv:
+      return 4;
     default:
       return -1;
   }
@@ -211,6 +233,20 @@ bool plModelingPanelContent::AppliesToMode(plModelingCommand::Enum cmd, plInt32 
 
     case Cmd::Connect:
       return bVertex;
+
+    // seams are edges; the rest works on the whole brush or (in Face mode) the selected faces
+    case Cmd::UvMarkSeam:
+    case Cmd::UvClearSeam:
+      return bEdge;
+
+    case Cmd::UvUnwrap:
+    case Cmd::UvAutoUnwrap:
+    case Cmd::UvProjectBox:
+    case Cmd::UvProjectPlanar:
+    case Cmd::UvProjectCylinder:
+    case Cmd::UvPack:
+    case Cmd::UvReset:
+      return !bEdge && !bVertex;
 
     default:
       return true;

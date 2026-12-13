@@ -7,5 +7,8 @@ public class ModelingPluginModule : ModuleRules
     {
         PlasmaPackageSdk.ConfigurePackageModule(this, context, "Source/ModelingPlugin", "ModelingPluginPCH.h",
             "BUILDSYSTEM_BUILDING_MODELINGPLUGIN_LIB");
+
+        // UV charting and packing
+        PrivateDependencies.Add("XatlasModule");
     }
 }

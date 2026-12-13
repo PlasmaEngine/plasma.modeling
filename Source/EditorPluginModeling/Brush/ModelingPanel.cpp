@@ -8,6 +8,7 @@
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
 #include <EditorPluginModeling/Brush/BrushExport.h>
 #include <EditorPluginModeling/Brush/BrushPicking.h>
+#include <EditorPluginModeling/Brush/BrushUVCommands.h>
 #include <EditorPluginModeling/Brush/EngineBrushOverlays.h>
 #include <EditorPluginModeling/Brush/EngineModelingPanel.h>
 #include <EditorPluginModeling/Brush/ModelingPanel.h>
@@ -699,6 +700,25 @@ void plModelingPanel::UpdateEnabledState()
         bEnabled = bSub && bAnySelected;
         break;
 
+      case plModelingCommand::UvUnwrap:
+      case plModelingCommand::UvAutoUnwrap:
+      case plModelingCommand::UvProjectBox:
+      case plModelingCommand::UvProjectPlanar:
+      case plModelingCommand::UvProjectCylinder:
+      case plModelingCommand::UvPack:
+      case plModelingCommand::UvReset:
+      case plModelingCommand::UvSeamsFromHardEdges:
+      case plModelingCommand::UvClearAllSeams:
+        bEnabled = !brushes.IsEmpty() || bSub;
+        break;
+      case plModelingCommand::UvMarkSeam:
+      case plModelingCommand::UvClearSeam:
+        bEnabled = bEdgeMode && uiEdges > 0;
+        break;
+      case plModelingCommand::UvSelectSeams:
+        bEnabled = bSub;
+        break;
+
       default:
         break;
     }
@@ -1125,6 +1145,41 @@ void plModelingPanel::CollectHealthIssues()
               return plStatus(PL_SUCCESS);
             });
         });
+    }
+
+    // UVs: only unwrapped layouts are checked, projections overlap and repeat by design
+    plBrushUVState uvState;
+    if (plBrushUVCommands::Load(pBrush, uvState).Succeeded())
+    {
+      plBrushUVReport uvReport;
+      plBrushUVCommands::Report(uvState, uvReport);
+
+      if (uvReport.m_uiStaleFaces > 0)
+      {
+        plHashSet<plUInt32> staleIds;
+        for (const plBrushFace& face : uvState.m_Mesh.m_Faces)
+        {
+          if ((face.m_uiFlags & plBrushFaceFlags::UVStale) != 0)
+            staleIds.Insert(face.m_uiFaceId);
+        }
+
+        sText.SetFormat("{}: {} face(s) lost their UVs in an edit", nameOf(pBrush), uvReport.m_uiStaleFaces);
+        addIssue(pBrush, sText, "Unwrap", [this, staleIds](const plDocumentObject* pTarget)
+          { return plBrushUVCommands::Unwrap(m_pDocument, pTarget, staleIds); });
+      }
+
+      if (uvReport.m_uiUnwrappedFaces > 0 && uvReport.m_uiOverlappingIslandPairs > 0)
+      {
+        sText.SetFormat("{}: {} pair(s) of UV islands overlap", nameOf(pBrush), uvReport.m_uiOverlappingIslandPairs);
+        addIssue(pBrush, sText, "Pack", [this](const plDocumentObject* pTarget)
+          { return plBrushUVCommands::Pack(m_pDocument, pTarget, plHashSet<plUInt32>(), plMeshUVPackOptions()); });
+      }
+
+      if (uvReport.m_uiUnwrappedFaces > 0 && uvReport.m_uiMirroredFaces > 0)
+      {
+        sText.SetFormat("{}: {} face(s) show their texture mirrored", nameOf(pBrush), uvReport.m_uiMirroredFaces);
+        addIssue(pBrush, sText, {}, nullptr);
+      }
     }
 
     // collision only comes from static objects

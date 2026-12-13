@@ -7,6 +7,9 @@
 #include <EditorPluginModeling/Brush/BrushActions.h>
 #include <EditorPluginModeling/Brush/BrushCommands.h>
 #include <EditorPluginModeling/Brush/BrushEditTool.h>
+#include <EditorPluginModeling/Brush/BrushUVCommands.h>
+#include <EditorPluginModeling/UV/ModelingUvEditor.h>
+#include <ToolsFoundation/CommandHistory/CommandHistory.h>
 #include <EditorUi/KeyChord.h>
 #include <GuiFoundation/Action/ActionManager.h>
 #include <GuiFoundation/Action/ActionMapManager.h>
@@ -76,6 +79,19 @@ namespace
     {"Modeling.Pivot.Bottom", "Pivot To Bottom", ""},
     {"Modeling.Pivot.Selection", "Pivot To Selection", ""},
     {"Modeling.Select.FaceGranularity", "Mesh / CSG Faces", "Alt+3"},
+    {"Modeling.UV.Unwrap", "Unwrap", "U"},
+    {"Modeling.UV.AutoUnwrap", "Auto Unwrap", "Shift+U"},
+    {"Modeling.UV.ProjectBox", "Box Project", ""},
+    {"Modeling.UV.ProjectPlanar", "Planar Project", ""},
+    {"Modeling.UV.ProjectCylinder", "Cylinder Project", ""},
+    {"Modeling.UV.Pack", "Pack Islands", ""},
+    {"Modeling.UV.Reset", "Reset UVs", ""},
+    {"Modeling.UV.MarkSeam", "Mark Seam", "Alt+E"},
+    {"Modeling.UV.ClearSeam", "Clear Seam", "Alt+Shift+E"},
+    {"Modeling.UV.SeamsFromHardEdges", "Seams From Hard Edges", ""},
+    {"Modeling.UV.ClearAllSeams", "Clear All Seams", ""},
+    {"Modeling.UV.SelectSeams", "Select Seams", ""},
+    {"Modeling.UV.Editor", "UV Editor", "Ctrl+Shift+U"},
   };
 
   template <plModelingCommand::Enum Cmd>
@@ -122,10 +138,145 @@ namespace
     return pTool ? &pTool->GetToolContext() : nullptr;
   }
 
+  /// The Brush tool's context when the tool is active, without activating it.
+  plBrushToolContext* GetActiveBrushContext(plGameObjectDocument* pGameDoc)
+  {
+    plBrushEditTool* pTool = plDynamicCast<plBrushEditTool*>(pGameDoc->GetActiveEditTool());
+    return pTool ? &pTool->GetToolContext() : nullptr;
+  }
+
+  /// UV commands: in a sub-object mode of the Brush tool they work on its brush (and, in Face mode, on the
+  /// selected faces; in Edge mode the seam commands on the selected edges), otherwise on whole selected brushes.
+  /// Several brushes change as one undo step.
+  plStatus RunUVCommand(plGameObjectDocument* pGameDoc, plModelingCommand::Enum cmd, plArrayPtr<const plDocumentObject* const> selectedBrushes)
+  {
+    plBrushToolContext* pContext = GetActiveBrushContext(pGameDoc);
+    const bool bSubObject = pContext && pContext->GetSubMode() != plBrushSubMode::Object && pContext->GetTargetBrush() != nullptr;
+
+    plHybridArray<const plDocumentObject*, 8> brushes;
+    plHashSet<plUInt32> faceIds;
+
+    if (bSubObject)
+    {
+      brushes.PushBack(pContext->GetTargetBrush());
+
+      if (pContext->GetSubMode() == plBrushSubMode::Face)
+        faceIds = pContext->GetSelectedFaces();
+    }
+    else
+    {
+      brushes = selectedBrushes;
+    }
+
+    if (cmd == plModelingCommand::UvEditor)
+    {
+      plModelingUvEditor::Toggle(pGameDoc);
+      return plStatus(PL_SUCCESS);
+    }
+
+    if (cmd == plModelingCommand::UvMarkSeam || cmd == plModelingCommand::UvClearSeam || cmd == plModelingCommand::UvSelectSeams)
+    {
+      if (!bSubObject)
+        return plStatus("Seams: select edges in the Brush tool's Edge mode (2).");
+
+      if (cmd == plModelingCommand::UvSelectSeams)
+      {
+        plHashSet<plUInt64> edges;
+        plBrushUVCommands::GetSeamEdges(pContext->GetTargetBrush(), pContext->GetBaseMesh(), edges);
+
+        if (edges.IsEmpty())
+          return plStatus("The brush has no seams.");
+
+        pContext->SetSubMode(plBrushSubMode::Edge);
+        pContext->SetSelection(plHashSet<plUInt32>(), edges, plHashSet<plUInt32>());
+        return plStatus(PL_SUCCESS);
+      }
+
+      if (pContext->GetSubMode() != plBrushSubMode::Edge)
+        return plStatus("Seams: select edges in Edge mode (2).");
+
+      return plBrushUVCommands::SetSeams(pGameDoc, pContext->GetTargetBrush(), pContext->GetSelectedEdges(), cmd == plModelingCommand::UvMarkSeam);
+    }
+
+    if (brushes.IsEmpty())
+      return plStatus("Select one or more brushes.");
+
+    plCommandHistory* pHistory = pGameDoc->GetCommandHistory();
+    const bool bOwnTransaction = !pHistory->IsInTransaction();
+
+    if (bOwnTransaction)
+      pHistory->StartTransaction(plBrushActions::GetDisplayName(cmd));
+
+    plStatus result(PL_SUCCESS);
+    plStringBuilder sMessages;
+
+    for (const plDocumentObject* pBrush : brushes)
+    {
+      plStatus status(PL_SUCCESS);
+
+      switch (cmd)
+      {
+        case plModelingCommand::UvUnwrap:
+          status = plBrushUVCommands::Unwrap(pGameDoc, pBrush, faceIds);
+          break;
+        case plModelingCommand::UvAutoUnwrap:
+          status = plBrushUVCommands::AutoUnwrap(pGameDoc, pBrush, faceIds);
+          break;
+        case plModelingCommand::UvProjectBox:
+          status = plBrushUVCommands::Project(pGameDoc, pBrush, faceIds, plMeshUVProjection::Box);
+          break;
+        case plModelingCommand::UvProjectPlanar:
+          status = plBrushUVCommands::Project(pGameDoc, pBrush, faceIds, plMeshUVProjection::Planar);
+          break;
+        case plModelingCommand::UvProjectCylinder:
+          status = plBrushUVCommands::Project(pGameDoc, pBrush, faceIds, plMeshUVProjection::Cylinder);
+          break;
+        case plModelingCommand::UvPack:
+          status = plBrushUVCommands::Pack(pGameDoc, pBrush, faceIds, plMeshUVPackOptions());
+          break;
+        case plModelingCommand::UvReset:
+          status = plBrushUVCommands::Reset(pGameDoc, pBrush, faceIds);
+          break;
+        case plModelingCommand::UvSeamsFromHardEdges:
+          status = plBrushUVCommands::SeamsFromHardEdges(pGameDoc, pBrush);
+          break;
+        case plModelingCommand::UvClearAllSeams:
+          status = plBrushUVCommands::ClearSeams(pGameDoc, pBrush);
+          break;
+        default:
+          break;
+      }
+
+      if (status.Failed())
+        result = status;
+      else if (!status.m_sMessage.IsEmpty())
+        sMessages.AppendWithSeparator(" ", status.m_sMessage);
+    }
+
+    if (bOwnTransaction)
+    {
+      // a failure on one brush leaves the others done: the step still records what changed
+      pHistory->FinishTransaction();
+    }
+
+    if (result.Succeeded() && !sMessages.IsEmpty())
+      return plStatus(PL_SUCCESS, sMessages.GetView());
+
+    return result;
+  }
+
   void ShowStatus(plDocument* pDocument, const plStatus& status)
   {
-    if (status.Succeeded() || status.m_sMessage.IsEmpty())
+    if (status.m_sMessage.IsEmpty())
       return;
+
+    if (status.Succeeded())
+    {
+      // notes on a success (e.g. faces that could only be approximated) go to the status bar only
+      if (plDocumentWindow* pWindow = plDocumentWindow::FindWindowByDocument(pDocument))
+        pWindow->ShowTemporaryStatusBarMsg(plFmt("{}", status.m_sMessage), plTime::MakeFromSeconds(6));
+      return;
+    }
 
     if (plDocumentWindow* pWindow = plDocumentWindow::FindWindowByDocument(pDocument))
     {
@@ -286,6 +437,21 @@ plStatus plBrushActions::Execute(plDocument* pDocument, plModelingCommand::Enum 
       break;
     case plModelingCommand::PivotToBottom:
       result = plBrushCommands::PlacePivot(pDocument, brushes, plBrushCommands::PivotPlacement::Bottom);
+      break;
+    case plModelingCommand::UvUnwrap:
+    case plModelingCommand::UvAutoUnwrap:
+    case plModelingCommand::UvProjectBox:
+    case plModelingCommand::UvProjectPlanar:
+    case plModelingCommand::UvProjectCylinder:
+    case plModelingCommand::UvPack:
+    case plModelingCommand::UvReset:
+    case plModelingCommand::UvMarkSeam:
+    case plModelingCommand::UvClearSeam:
+    case plModelingCommand::UvSeamsFromHardEdges:
+    case plModelingCommand::UvClearAllSeams:
+    case plModelingCommand::UvSelectSeams:
+    case plModelingCommand::UvEditor:
+      result = RunUVCommand(pGameDoc, cmd, brushes);
       break;
 
     default:

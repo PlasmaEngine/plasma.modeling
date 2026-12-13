@@ -722,12 +722,20 @@ float plEngineModelingView::BuildSection(plUiElement* pSection, Section section,
     case Section::Edit:
     case Section::Csg:
     case Section::Pivot:
+    case Section::Uv:
     {
       const plUInt32 uiGroup = static_cast<plUInt32>(plModelingPanelContent::GetSectionGroup(section));
       y = BuildCommandGrid(pSection, uiGroup, y);
 
       if (section == Section::Select)
         y = BuildSelectToggles(pSection, y);
+
+      if (section == Section::Uv)
+      {
+        const char* szHint = GetMode() == plBrushSubMode::Edge ? "Mark the selected edges as seams, then unwrap in Object or Face mode."
+                                                                : "Unwrap cuts along the seams (Edge mode). The UV Editor moves, turns and scales islands.";
+        y += BuildHint(pSection, szHint, s_fSide, y + 2.0f, m_fContentWidth - 2 * s_fSide) + 2.0f;
+      }
 
       y += 4.0f;
       break;

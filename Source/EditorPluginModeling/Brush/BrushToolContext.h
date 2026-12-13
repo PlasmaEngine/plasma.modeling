@@ -449,6 +449,8 @@ private:
   plEngineGizmoHandle m_hSelectionLines;
   plEngineGizmoHandle m_hFaceWireLines;  ///< triangle wireframe of the selected faces, over their accent
   plEngineGizmoHandle m_hCandidateLines; ///< the brush wireframe — structural context, dim
+  plEngineGizmoHandle m_hSeamLines;      ///< the UV seams on the authored edges, red
+  plDynamicArray<plVec3> m_SeamLines;    ///< brush space, rebuilt with the base mesh
 
   plDynamicArray<plUniquePtr<plEngineGizmoHandle>> m_ElementHandles; ///< cube pool; index = element index
   plHashTable<plUuid, plUInt32> m_HandleToElement;                   ///< picked sync-object guid -> element
