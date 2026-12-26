@@ -101,6 +101,12 @@ void plBrushWorldModule::DeregisterBrush(plBrushComponent* pComponent)
 
 void plBrushWorldModule::GatherCutters(const plBrushComponent* pTarget, const plBoundingBox& targetWorldBounds, plDynamicArray<plBrushCutterInput>& out_cutters, bool bForRooms) const
 {
+  GatherCutters(pTarget, targetWorldBounds, out_cutters, bForRooms, false);
+}
+
+void plBrushWorldModule::GatherCutters(const plBrushComponent* pTarget, const plBoundingBox& targetWorldBounds, plDynamicArray<plBrushCutterInput>& out_cutters,
+  bool bForRooms, bool bForExport) const
+{
   out_cutters.Clear();
 
   if (!targetWorldBounds.IsValid())
@@ -123,6 +129,9 @@ void plBrushWorldModule::GatherCutters(const plBrushComponent* pTarget, const pl
         continue;
 
       if (!state.m_WorldBounds.IsValid() || !state.m_WorldBounds.Overlaps(bounds))
+        continue;
+
+      if (bForExport && !pCutter->IsEligibleForBake())
         continue;
 
       found.PushBack(pCutter);
@@ -167,6 +176,12 @@ void plBrushWorldModule::GatherCutters(const plBrushComponent* pTarget, const pl
 
 void plBrushWorldModule::GatherRooms(const plBrushComponent* pTarget, plArrayPtr<const plBrushCutterInput> cutters, plDynamicArray<plBrushRoomInput>& out_rooms) const
 {
+  GatherRooms(pTarget, cutters, out_rooms, false);
+}
+
+void plBrushWorldModule::GatherRooms(const plBrushComponent* pTarget, plArrayPtr<const plBrushCutterInput> cutters, plDynamicArray<plBrushRoomInput>& out_rooms,
+  bool bForExport) const
+{
   out_rooms.Clear();
 
   if (cutters.IsEmpty())
@@ -180,6 +195,9 @@ void plBrushWorldModule::GatherRooms(const plBrushComponent* pTarget, plArrayPtr
     const BrushState& state = it.Value();
 
     if (pRoom == pTarget || !state.m_bHasRooms || state.m_pScope != pScope || !state.m_WorldBounds.IsValid())
+      continue;
+
+    if (bForExport && !pRoom->IsEligibleForBake())
       continue;
 
     bool bReached = false;

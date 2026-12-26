@@ -152,6 +152,12 @@ public:
   /// with the face attributes applied last.
   void BuildEvaluatedMesh(plEditableMesh& out_mesh) const;
 
+  /// \brief Match writer exclusions before gathering CSG input. Automatic scene collision also collects prefab geometry.
+  bool IsEligibleForBake(bool bIncludePrefabGeometry = false) const;
+
+  /// \brief Evaluate without excluded cutters or rooms and reject damaged input or refused cutters.
+  plResult BuildExportMesh(plEditableMesh& out_mesh) const;
+
   /// \brief Increments whenever an authored input of the geometry changes. The world module's change key.
   plUInt32 GetAuthoredRevision() const { return m_uiAuthoredRevision; }
 
@@ -169,6 +175,7 @@ public:
   void RebuildMeshIfDirty();
 
 protected:
+  plResult BuildEvaluatedMeshInternal(plEditableMesh& out_mesh, bool bForExport) const;
   void OnBuildStaticMesh(plMsgBuildStaticMesh& msg) const;
   void OnMsgExtractGeometry(plMsgExtractGeometry& msg) const;
   void OnMsgExtractOccluderData(plMsgExtractOccluderData& msg) const;

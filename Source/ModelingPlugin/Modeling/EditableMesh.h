@@ -161,6 +161,10 @@ public:
   /// face array in order. Anything that fails this must never reach geometry generation.
   bool IsStructurallyValid() const;
 
+  /// \brief Checks v3 storage limits and topology before baking or appending to a merged result.
+  /// The payload excludes the shared header. Explicit UV conversion adds eight bytes per corner.
+  bool GetBakePayloadSize(plUInt64& out_uiBytes, bool bConvertToExplicitUVs = false) const;
+
   void Serialize(plStreamWriter& inout_stream) const;
 
   /// \brief Reads any known format version and validates the result. A damaged or truncated blob

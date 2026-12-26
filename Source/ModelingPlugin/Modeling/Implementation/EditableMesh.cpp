@@ -4,6 +4,7 @@
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/Algorithm/HashingUtils.h>
 #include <Foundation/IO/MemoryStream.h>
+#include <ModelingPlugin/Modeling/BrushBakePolicy.h>
 #include <ModelingPlugin/Modeling/EditableMesh.h>
 
 plUInt32 plBrushFaceIds::MakeCutFaceId(plUInt32 uiCutterId, plUInt32 uiShell, plUInt32 uiPlane, bool bOutsidePiece)
@@ -517,7 +518,7 @@ bool plEditableMesh::IsStructurallyValid() const
 
   for (const plBrushShell& shell : m_Shells)
   {
-    if (shell.m_uiFirstFace != uiNextFace || shell.m_uiFirstFace + shell.m_uiNumFaces > m_Faces.GetCount())
+    if (shell.m_uiFirstFace != uiNextFace || shell.m_uiNumFaces > m_Faces.GetCount() - uiNextFace)
       return false;
 
     uiNextFace += shell.m_uiNumFaces;
@@ -685,9 +686,27 @@ void plEditableMesh::BuildRenderGeometry(plGeometry& out_geom, plDynamicArray<pl
 // always load. v2: 16-bit corner counts, face flags, explicit per-corner UVs. v3: brush-space UV maps.
 constexpr plUInt8 c_uiMeshFormatVersion = 3;
 
-// sanity limits for untrusted blobs — far above anything a brush reaches
-constexpr plUInt32 c_uiMaxVertices = 4 * 1024 * 1024;
-constexpr plUInt32 c_uiMaxFaces = 4 * 1024 * 1024;
+bool plEditableMesh::GetBakePayloadSize(plUInt64& out_uiBytes, bool bConvertToExplicitUVs) const
+{
+  using namespace plBrushBakePolicy;
+  out_uiBytes = 0;
+  if (m_Vertices.GetCount() > MaxVertices || m_Faces.GetCount() > MaxFaces || m_Shells.GetCount() > MaxFaces || !IsStructurallyValid())
+    return false;
+
+  plUInt64 uiBytes = PayloadBytes(m_Vertices.GetCount(), m_Faces.GetCount(), m_Shells.GetCount());
+  for (const plBrushFace& face : m_Faces)
+  {
+    const plUInt32 uiCount = face.m_Corners.GetCount();
+    if (uiCount > 0xffffu)
+      return false;
+    uiBytes += CornerBytes(uiCount, bConvertToExplicitUVs || (face.m_uiFlags & plBrushFaceFlags::ExplicitUV) != 0);
+  }
+
+  if (uiBytes + HeaderBytes > MaxBytes)
+    return false;
+  out_uiBytes = uiBytes;
+  return true;
+}
 
 void plEditableMesh::Serialize(plStreamWriter& inout_stream) const
 {
@@ -777,7 +796,7 @@ plResult plEditableMesh::Deserialize(plStreamReader& inout_stream)
   plUInt32 uiCount = 0;
 
   read(uiCount);
-  if (!bOk || uiCount > c_uiMaxVertices)
+  if (!bOk || uiCount > plBrushBakePolicy::MaxVertices)
     return fail();
 
   m_Vertices.SetCountUninitialized(uiCount);
@@ -787,7 +806,7 @@ plResult plEditableMesh::Deserialize(plStreamReader& inout_stream)
   }
 
   read(uiCount);
-  if (!bOk || uiCount > c_uiMaxFaces)
+  if (!bOk || uiCount > plBrushBakePolicy::MaxFaces)
     return fail();
 
   m_Faces.SetCount(uiCount);
@@ -854,7 +873,7 @@ plResult plEditableMesh::Deserialize(plStreamReader& inout_stream)
   }
 
   read(uiCount);
-  if (!bOk || uiCount > c_uiMaxFaces)
+  if (!bOk || uiCount > plBrushBakePolicy::MaxFaces)
     return fail();
 
   m_Shells.SetCount(uiCount);

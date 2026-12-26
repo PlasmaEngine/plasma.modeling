@@ -1,6 +1,7 @@
 #include <ModelingTest/ModelingTestPCH.h>
 
 #include <Core/Graphics/Geometry.h>
+#include <ModelingPlugin/Modeling/BrushBakePolicy.h>
 #include <ModelingPlugin/Modeling/BrushFaceAttributes.h>
 #include <ModelingTest/TestHelpers.h>
 
@@ -10,6 +11,27 @@ using namespace plModelingTestUtils;
 
 PL_CREATE_SIMPLE_TEST(MeshCore, Serialization)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Bake preflight agrees with v3 storage and rejects malformed shells")
+  {
+    plEditableMesh mesh = MakeBox(plVec3(-1), plVec3(1));
+    for (bool explicitUVs : {false, true})
+    {
+      plUInt64 bytes = 0;
+      PL_TEST_BOOL(mesh.GetBakePayloadSize(bytes, explicitUVs));
+      if (explicitUVs)
+        mesh.ConvertToExplicitUVs(nullptr);
+      plDataBuffer blob;
+      mesh.ToDataBuffer(blob);
+      PL_TEST_INT(blob.GetCount(), plBrushBakePolicy::HeaderBytes + bytes);
+      PL_TEST_BOOL(mesh.FromDataBuffer(blob).Succeeded());
+    }
+
+    plUInt64 bytes = 0;
+    mesh.m_Shells.ExpandAndGetRef().m_uiFirstFace = mesh.m_Faces.GetCount();
+    mesh.m_Shells.PeekBack().m_uiNumFaces = plInvalidIndex;
+    PL_TEST_BOOL(!mesh.GetBakePayloadSize(bytes));
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "Round trip keeps every field")
   {
     plEditableMesh mesh = MakeBox(plVec3(-1), plVec3(1));

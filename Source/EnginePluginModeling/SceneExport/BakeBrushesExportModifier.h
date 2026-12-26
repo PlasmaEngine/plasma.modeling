@@ -3,10 +3,9 @@
 #include <EditorEngineProcessFramework/SceneExport/SceneExportModifier.h>
 #include <EnginePluginModeling/EnginePluginModelingDLL.h>
 
-/// \brief At scene export, turns live brush CSG into plain geometry: every additive brush stores its
-/// final mesh (cuts and face attributes applied), cutters are removed, and static brushes inside a
-/// merging brush group are combined into one brush per shared output settings. A loaded level then runs
-/// no CSG at all. Play-in-editor keeps the live brushes.
+/// \brief Preflights persistent scene geometry before replacing eligible live brushes with evaluated
+/// meshes. Compatible static siblings may share one initialized brush. Invalid results keep their live
+/// inputs. Streamed batches use the engine's repeatable modifier list. Play-in-editor keeps live brushes.
 class PL_ENGINEPLUGINMODELING_DLL plSceneExportModifier_BakeBrushes : public plSceneExportModifier
 {
   PL_ADD_DYNAMIC_REFLECTION(plSceneExportModifier_BakeBrushes, plSceneExportModifier);
