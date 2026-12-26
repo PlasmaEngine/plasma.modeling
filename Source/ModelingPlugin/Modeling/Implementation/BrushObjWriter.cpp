@@ -18,6 +18,13 @@ void plBrushObjWriter::Write(plArrayPtr<const plBrushObjMesh> meshes, plArrayPtr
 
   for (const plBrushObjMesh& mesh : meshes)
   {
+    if (!CanExport(mesh.m_Transform))
+    {
+      out_sObj.Clear();
+      return;
+    }
+
+    const bool bMirrored = mesh.m_Transform.HasMirrorScaling();
     const auto& verts = mesh.m_pGeometry->GetVertices();
 
     out_sObj.AppendFormat("o {}\n", mesh.m_sName);
@@ -36,7 +43,7 @@ void plBrushObjWriter::Write(plArrayPtr<const plBrushObjMesh> meshes, plArrayPtr
 
     for (const auto& v : verts)
     {
-      const plVec3 n = ToObj(mesh.m_Transform.TransformDirection(v.m_vNormal).GetNormalized());
+      const plVec3 n = ToObj(TransformNormal(mesh.m_Transform, v.m_vNormal));
       out_sObj.AppendFormat("vn {} {} {}\n", plArgF(n.x, 5), plArgF(n.y, 5), plArgF(n.z, 5));
     }
 
@@ -52,10 +59,10 @@ void plBrushObjWriter::Write(plArrayPtr<const plBrushObjMesh> meshes, plArrayPtr
       {
         const auto& poly = mesh.m_pGeometry->GetPolygons()[t];
 
-        // the axis change mirrors, so the winding reverses to stay front-facing
-        const plUInt32 a = uiVertexBase + poly.m_Vertices[2];
+        // OBJ reverses handedness. A mirrored owner cancels that reversal.
+        const plUInt32 a = uiVertexBase + poly.m_Vertices[bMirrored ? 0 : 2];
         const plUInt32 b = uiVertexBase + poly.m_Vertices[1];
-        const plUInt32 c = uiVertexBase + poly.m_Vertices[0];
+        const plUInt32 c = uiVertexBase + poly.m_Vertices[bMirrored ? 2 : 0];
         out_sObj.AppendFormat("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", a, b, c);
       }
     }
