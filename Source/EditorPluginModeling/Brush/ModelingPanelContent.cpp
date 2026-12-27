@@ -53,8 +53,8 @@ namespace
 
   const plModelingPanelContent::Output c_Outputs[] = {
     {"Export .obj", "ExportObj", "Write the selected brushes (as rendered, cuts included) to an OBJ file with an MTL sidecar next to the scene."},
-    {"Bake to mesh", "BakeMesh", "Export the selected brushes to Blockout/<name>.obj, create a mesh asset for it, and replace each brush with a mesh component using it."},
-    {"Grey Boxing \xE2\x86\x92 Brush", "GreyboxToBrush", "Convert every Grey Boxing object in the scene into an equivalent brush, as one undo step."},
+    {"Bake to mesh", "BakeMesh", "Replace selected additive brushes with mesh assets under Blockout/. Cutters stay in the scene. Set up collision, navigation and occlusion separately."},
+    {"Grey Boxing \xE2\x86\x92 Brush", "GreyboxToBrush", "Convert all supported Grey Boxing objects in this scene as one undo step. Sloped objects remain unchanged."},
     {"Mesh \xE2\x86\x92 Brush", "MeshToBrush", "Turn the selected mesh components into editable brushes, keeping their UVs and materials."},
   };
 } // namespace

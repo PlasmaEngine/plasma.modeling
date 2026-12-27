@@ -22,6 +22,21 @@ namespace plBrushObjWriter
   /// \brief Plasma space (X forward, Y right, Z up) to OBJ space.
   PL_MODELINGPLUGIN_DLL plVec3 ToObj(const plVec3& v);
 
+  /// \brief Flattened axes have no invertible normal transform. Reject them before opening either file.
+  inline bool CanExport(const plTransform& transform)
+  {
+    const plVec3 scale = transform.m_vScale.Abs();
+    return transform.IsValid() && plMath::Min(scale.x, scale.y, scale.z) > plMath::SmallEpsilon<float>();
+  }
+
+  inline plVec3 TransformNormal(const plTransform& transform, const plVec3& normal)
+  {
+    // (R S)^-T = R S^-1. Normalize after the inverse scale, including its signs.
+    plVec3 n = transform.m_qRotation * normal.CompDiv(transform.m_vScale);
+    n.NormalizeIfNotZero(plVec3::MakeAxisZ(), 0.0f).IgnoreResult();
+    return n;
+  }
+
   /// \brief The OBJ text: one object per mesh, positions, texture coordinates and normals per vertex, faces
   /// grouped by material ("usemtl m<index>_<name>").
   PL_MODELINGPLUGIN_DLL void Write(plArrayPtr<const plBrushObjMesh> meshes, plArrayPtr<const plString> materialNames, plStringView sMtlFileName, plStringBuilder& out_sObj);

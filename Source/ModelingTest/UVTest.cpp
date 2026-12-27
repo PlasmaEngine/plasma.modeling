@@ -788,6 +788,42 @@ PL_CREATE_SIMPLE_TEST(UV, Storing)
 
 PL_CREATE_SIMPLE_TEST(UV, Export)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Normals stay orthogonal and owner mirrors cancel the OBJ winding reversal")
+  {
+    plGeometry geom;
+    const plVec3 normal = plVec3(1, 1, 0).GetNormalized();
+    const plVec3 tangent(1, -1, 0);
+    const plVec3 vertices[] = {plVec3::MakeZero(), plVec3::MakeAxisZ(), tangent};
+    plUInt32 tri[] = {0, 1, 2};
+    for (const auto& vertex : vertices)
+      geom.AddVertex(vertex, normal, plVec2::MakeZero(), plColor::White);
+    geom.AddPolygon(plArrayPtr<plUInt32>(tri, 3), false);
+
+    plBrushSubMeshRange range;
+    range.m_uiFirstTriangle = 0;
+    range.m_uiNumTriangles = 1;
+    plBrushObjMesh mesh;
+    mesh.m_sName = "Slope";
+    mesh.m_pGeometry = &geom;
+    mesh.m_Ranges = plMakeArrayPtr(&range, 1);
+    plStringBuilder text;
+    for (float x : {2.0f, -2.0f, 0.0f, 1e-10f})
+    {
+      mesh.m_Transform.m_vScale = plVec3(x, 1, 1);
+      plBrushObjWriter::Write(plMakeArrayPtr(&mesh, 1), {}, "Slope.mtl", text);
+      if (plMath::Abs(x) < 0.001f)
+      {
+        PL_TEST_BOOL(text.IsEmpty());
+        continue;
+      }
+
+      const plVec3 n = plBrushObjWriter::TransformNormal(mesh.m_Transform, normal);
+      PL_TEST_FLOAT(n.Dot(mesh.m_Transform.TransformDirection(tangent)), 0.0f, 1e-5f);
+      PL_TEST_FLOAT(n.GetLength(), 1.0f, 1e-5f);
+      PL_TEST_BOOL(text.FindSubString(x < 0 ? "f 1/1/1 2/2/2 3/3/3" : "f 3/3/3 2/2/2 1/1/1") != nullptr);
+    }
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "OBJ export writes the unwrapped UVs with V up")
   {
     plEditableMesh box = MakeBox(plVec3(-1), plVec3(1));

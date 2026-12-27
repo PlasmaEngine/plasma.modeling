@@ -236,7 +236,7 @@ void plMcpModelingTool::GetSupportedTools(plDynamicArray<plMcpToolDesc>& out_too
   {
     plMcpToolDesc& d = out_tools.ExpandAndGetRef();
     d.m_sName = "modeling_export";
-    d.m_sDescription = "Getting geometry out and in: obj (write 'brushes' to an OBJ+MTL, optional 'path'), bake (each brush to Blockout/*.obj + mesh asset; 'replace' swaps the brush for a mesh component), convert_greybox (every Grey Boxing object in the scene becomes a brush), mesh_to_brush ('objects' with mesh components become brushes). Returns what was written.";
+    d.m_sDescription = "Export selected additive brushes with obj (OBJ and MTL, optional 'path') or bake (mesh assets in Blockout/). 'replace' defaults true and swaps brushes for visual mesh components. Set up collision, navigation and occlusion separately. convert_greybox converts supported objects throughout the scene, skipping sloped shapes. mesh_to_brush converts selected mesh objects with importable source data.";
     d.m_sInputSchema = R"({"type":"object","properties":{)" PL_MODELING_DOC R"(,"operation":{"type":"string"},"brushes":)" PL_MODELING_STRINGS R"(,"objects":)" PL_MODELING_STRINGS R"(,"path":{"type":"string"},"replace":{"type":"boolean"}},"required":["document","operation"]})";
   }
   {

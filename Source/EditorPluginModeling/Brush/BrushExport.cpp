@@ -5,9 +5,11 @@
 #include <EditorFramework/Document/GameObjectDocument.h>
 #include <EditorPluginModeling/Brush/BrushCommands.h>
 #include <EditorPluginModeling/Brush/BrushExport.h>
+#include <EditorPluginModeling/Brush/BrushExportTransaction.h>
 #include <EditorPluginModeling/Brush/BrushPicking.h>
 #include <Foundation/IO/FileSystem/DeferredFileWriter.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/Types/ScopeExit.h>
 #include <ModelImporter2/Importer/Importer.h>
 #include <ModelImporter2/ModelImporter.h>
 #include <ModelingPlugin/Modeling/BrushObjWriter.h>
@@ -74,7 +76,9 @@ namespace
   plResult BuildRendered(const plDocumentObject* pBrush, RenderedBrush& out_rendered)
   {
     plEditableMesh mesh;
-    if (plBrushPicking::BuildEvaluatedMeshFromObject(pBrush, mesh).Failed())
+    plDynamicArray<plUInt32> refused;
+    if (!plBrushObjWriter::CanExport(plBrushPicking::GetComponentGlobalTransform(pBrush)) ||
+        plBrushPicking::BuildEvaluatedMeshFromObject(pBrush, mesh, &refused).Failed() || !refused.IsEmpty() || !mesh.IsStructurallyValid())
       return PL_FAILURE;
 
     const auto& acc = pBrush->GetTypeAccessor();
@@ -92,6 +96,9 @@ namespace
   {
     plStringBuilder sMtlPath = sObjPath;
     sMtlPath.ChangeFileExtension("mtl");
+
+    if (sMtlPath.IsEqual_NoCase(sObjPath))
+      return plStatus("The OBJ and MTL paths must differ.");
 
     plStringBuilder sMtlFileName = sMtlPath.GetFileNameAndExtension();
 
@@ -139,6 +146,9 @@ namespace
     plStringBuilder obj;
     plBrushObjWriter::Write(meshes, materialNames, sMtlFileName, obj);
 
+    if (obj.IsEmpty())
+      return plStatus("Could not generate brush geometry.");
+
     plStringBuilder mtl;
     mtl.Append("# Written by the Plasma modeling package. Each material names its Plasma material asset.\n");
 
@@ -153,9 +163,13 @@ namespace
     {
       plDeferredFileWriter writer;
       writer.SetOutput(file.first);
-      writer.WriteBytes(file.second->GetData(), file.second->GetElementCount()).IgnoreResult();
+      if (writer.WriteBytes(file.second->GetData(), file.second->GetElementCount()).Failed())
+      {
+        writer.Discard();
+        return plStatus(plFmt("Could not buffer '{}'.", file.first));
+      }
 
-      if (writer.Close().Failed())
+      if (writer.CloseAtomically().Failed())
         return plStatus(plFmt("Could not write '{}'.", file.first));
     }
 
@@ -171,13 +185,13 @@ namespace
     return s;
   }
 
-  void SetProperty(plCommandHistory* pHistory, const plUuid& object, plStringView sProperty, const plVariant& value)
+  plStatus SetProperty(plCommandHistory* pHistory, const plUuid& object, plStringView sProperty, const plVariant& value)
   {
     plSetObjectPropertyCommand cmd;
     cmd.m_Object = object;
     cmd.m_sProperty = sProperty;
     cmd.m_NewValue = value;
-    pHistory->AddCommand(cmd).LogFailure();
+    return pHistory->AddCommand(cmd);
   }
 
   plUuid AddComponent(plCommandHistory* pHistory, const plUuid& owner, plStringView sType)
@@ -197,11 +211,11 @@ namespace
     return guid;
   }
 
-  void RemoveComponent(plCommandHistory* pHistory, const plUuid& component)
+  plStatus RemoveComponent(plCommandHistory* pHistory, const plUuid& component)
   {
     plRemoveObjectCommand cmd;
     cmd.m_Object = component;
-    pHistory->AddCommand(cmd).LogFailure();
+    return pHistory->AddCommand(cmd);
   }
 
   /// A success that carries a message for the status bar.
@@ -229,13 +243,17 @@ plStatus plBrushExport::ExportObj(plDocument* pDocument, plArrayPtr<const plDocu
     return plStatus("Export: select the brushes to export.");
 
   plDynamicArray<RenderedBrush> rendered;
-  rendered.SetCount(brushes.GetCount());
-
-  for (plUInt32 i = 0; i < brushes.GetCount(); ++i)
+  for (const plDocumentObject* pBrush : brushes)
   {
-    if (BuildRendered(brushes[i], rendered[i]).Failed())
-      return plStatus("Export: a brush's stored mesh is damaged.");
+    if (pBrush->GetTypeAccessor().GetValue("Subtractive").ConvertTo<bool>())
+      continue;
+    if (BuildRendered(pBrush, rendered.ExpandAndGetRef()).Failed())
+      return plStatus("Export failed. Check brush data, cutter validity and nonzero scale.");
+    if (rendered.PeekBack().m_Ranges.IsEmpty())
+      rendered.PopBack();
   }
+  if (rendered.IsEmpty())
+    return plStatus("Select at least one additive brush with visible geometry.");
 
   plStringBuilder sFile = sPath;
   if (sFile.IsEmpty())
@@ -253,8 +271,8 @@ plStatus plBrushExport::ExportObj(plDocument* pDocument, plArrayPtr<const plDocu
     if (out_pWrittenFile)
       *out_pWrittenFile = sFile;
 
-    plLog::Success("Exported {} brush(es) to '{}'.", brushes.GetCount(), sFile);
-    return Done(plFmt("Exported to {}", sFile));
+    plLog::Success("Exported {} brush(es) to '{}'.", rendered.GetCount(), sFile);
+    return Done(plFmt("Exported {} brush(es) to {}. Skipped {} cutters or empty brushes.", rendered.GetCount(), sFile, brushes.GetCount() - rendered.GetCount()));
   }
 
   return status;
@@ -267,11 +285,17 @@ plStatus plBrushExport::BakeToMeshAsset(plDocument* pDocument, plArrayPtr<const 
 
   struct Baked
   {
-    const plDocumentObject* m_pBrush = nullptr;
+    plUuid m_BrushGuid;
+    plUuid m_OwnerGuid;
     plUuid m_AssetGuid;
   };
 
   plDynamicArray<Baked> baked;
+
+  // Opening and transforming assets can dispatch editor callbacks. Resolve the selection again by ID.
+  plDynamicArray<plUuid> selected;
+  for (const plDocumentObject* pBrush : brushes)
+    selected.PushBack(pBrush->GetGuid());
 
   plStringBuilder sDir = plToolsProject::GetSingleton()->GetProjectDirectory();
   sDir.AppendPath("Blockout");
@@ -279,11 +303,18 @@ plStatus plBrushExport::BakeToMeshAsset(plDocument* pDocument, plArrayPtr<const 
   if (plOSFile::CreateDirectoryStructure(sDir).Failed())
     return plStatus(plFmt("Bake: could not create '{}'.", sDir));
 
-  for (const plDocumentObject* pBrush : brushes)
+  for (const plUuid& brushGuid : selected)
   {
+    const plDocumentObject* pBrush = pDocument->GetObjectManager()->GetObject(brushGuid);
+    if (pBrush == nullptr || pBrush->GetParent() == nullptr || !plBrushPicking::IsBrushComponent(pBrush))
+      return plStatus("Bake stopped because the selection changed.");
+    if (pBrush->GetTypeAccessor().GetValue("Subtractive").ConvertTo<bool>())
+      continue;
+
+    const plUuid ownerGuid = pBrush->GetParent()->GetGuid();
     RenderedBrush rendered;
     if (BuildRendered(pBrush, rendered).Failed())
-      return plStatus("Bake: a brush's stored mesh is damaged.");
+      return plStatus("Bake failed. Check brush data, cutter validity and nonzero scale.");
 
     if (rendered.m_Ranges.IsEmpty())
       continue;
@@ -305,80 +336,108 @@ plStatus plBrushExport::BakeToMeshAsset(plDocument* pDocument, plArrayPtr<const 
       sObjPath.Append(".obj");
       sAssetPath.Append(".plMeshAsset");
 
-      if (!plOSFile::ExistsFile(sObjPath) && !plOSFile::ExistsFile(sAssetPath))
+      plStringBuilder sMtlPath = sObjPath;
+      sMtlPath.ChangeFileExtension("mtl");
+      if (!plOSFile::ExistsFile(sObjPath) && !plOSFile::ExistsFile(sMtlPath) && !plOSFile::ExistsFile(sAssetPath))
         break;
     }
 
-    plDynamicArray<plString> materialOrder;
-    plStatus status = WriteObj(sObjPath, plArrayPtr<RenderedBrush>(&rendered, 1), false, &materialOrder);
-    if (status.Failed())
-      return status;
-
-    // the mesh asset: the OBJ with the default import transform, the brush's materials in its slots
-    plDocument* pAssetDoc = plEditorApp::GetSingleton()->CreateDocument(sAssetPath, plDocumentFlags::None);
-    if (pAssetDoc == nullptr)
-      return plStatus(plFmt("Bake: could not create '{}'.", sAssetPath));
-
     plStringBuilder sRelativeObj = sObjPath;
-    plEditorApp::GetSingleton()->MakePathDataDirectoryRelative(sRelativeObj);
+    if (!plEditorApp::GetSingleton()->MakePathDataDirectoryRelative(sRelativeObj))
+      return plStatus(plFmt("Bake failed. '{}' is outside the project data directories.", sObjPath));
 
+    plDynamicArray<plString> materialOrder;
+    PL_SUCCEED_OR_RETURN(WriteObj(sObjPath, plArrayPtr<RenderedBrush>(&rendered, 1), false, &materialOrder));
+
+    plAssetCurator* pCurator = plAssetCurator::GetSingleton();
+    pCurator->NotifyOfFileChange(sObjPath);
+    plStringBuilder sMaterialPath = sObjPath;
+    sMaterialPath.ChangeFileExtension("mtl");
+    pCurator->NotifyOfFileChange(sMaterialPath);
+
+    plUuid assetGuid;
     {
-      const plDocumentObject* pPropObj = pAssetDoc->GetObjectManager()->GetRootObject()->GetChildren()[0];
+      plDocument* pAssetDoc = plEditorApp::GetSingleton()->CreateDocument(sAssetPath, plDocumentFlags::None);
+      if (pAssetDoc == nullptr)
+        return plStatus(plFmt("Could not create '{}'.", sAssetPath));
+      PL_SCOPE_EXIT(pAssetDoc->GetDocumentManager()->CloseDocument(pAssetDoc));
+
+      const auto& children = pAssetDoc->GetObjectManager()->GetRootObject()->GetChildren();
+      const plRTTI* pSlotType = plRTTI::FindTypeByName("plMaterialResourceSlot");
+      if (children.IsEmpty() || pSlotType == nullptr)
+        return plStatus("The mesh asset is missing properties or its material slot type.");
+      const plDocumentObject* pPropObj = children[0];
+
       plObjectCommandAccessor ca(pAssetDoc->GetCommandHistory());
-      ca.StartTransaction("Init Values");
-      ca.SetValueByName(pPropObj, "MeshFile", plString(sRelativeObj)).LogFailure();
-      ca.SetValueByName(pPropObj, "ImportMaterials", false).LogFailure();
+      plBrushExportTransaction init(ca, "Init Values");
+      PL_SUCCEED_OR_RETURN(ca.SetValueByName(pPropObj, "MeshFile", plString(sRelativeObj)));
+      PL_SUCCEED_OR_RETURN(ca.SetValueByName(pPropObj, "ImportMaterials", false));
 
       for (plUInt32 i = 0; i < materialOrder.GetCount(); ++i)
       {
         plUuid slotGuid = plUuid::MakeUuid();
-        ca.AddObjectByName(pPropObj, "Materials", i, plRTTI::FindTypeByName("plMaterialResourceSlot"), slotGuid).LogFailure();
+        PL_SUCCEED_OR_RETURN(ca.AddObjectByName(pPropObj, "Materials", i, pSlotType, slotGuid));
 
         const plDocumentObject* pSlot = ca.GetObject(slotGuid);
+        if (pSlot == nullptr)
+          return plStatus("The mesh asset material slot could not be resolved.");
         plStringBuilder sLabel;
         sLabel.SetFormat("m{}_{}", i, MaterialNameOf(materialOrder[i]));
-        ca.SetValueByName(pSlot, "Label", plString(sLabel)).LogFailure();
-        ca.SetValueByName(pSlot, "Resource", materialOrder[i]).LogFailure();
+        PL_SUCCEED_OR_RETURN(ca.SetValueByName(pSlot, "Label", plString(sLabel)));
+        PL_SUCCEED_OR_RETURN(ca.SetValueByName(pSlot, "Resource", materialOrder[i]));
       }
 
-      ca.FinishTransaction();
+      init.Commit();
+      assetGuid = pAssetDoc->GetGuid();
+      PL_SUCCEED_OR_RETURN(pAssetDoc->SaveDocument(true));
     }
 
-    const plUuid assetGuid = pAssetDoc->GetGuid();
-    pAssetDoc->SaveDocument(true).LogFailure();
-    pAssetDoc->GetDocumentManager()->CloseDocument(pAssetDoc);
-
-    plAssetCurator::GetSingleton()->TransformAsset(assetGuid, plTransformFlags::None);
+    pCurator->NotifyOfFileChange(sAssetPath);
+    const auto result = pCurator->TransformAsset(assetGuid, plTransformFlags::TriggeredManually | plTransformFlags::ForceTransform);
+    if (!result.Succeeded())
+      return plStatus(plFmt("Could not transform '{}'. {} Source brushes are unchanged.", sAssetPath, result.m_sMessage));
 
     Baked& b = baked.ExpandAndGetRef();
-    b.m_pBrush = pBrush;
+    b.m_BrushGuid = brushGuid;
+    b.m_OwnerGuid = ownerGuid;
     b.m_AssetGuid = assetGuid;
 
     plLog::Success("Baked '{}' to '{}'.", sObjectName, sAssetPath);
   }
 
-  if (bReplace && !baked.IsEmpty())
+  if (baked.IsEmpty())
+    return plStatus("Select at least one additive brush with visible geometry.");
+
+  if (bReplace)
   {
     plCommandHistory* pHistory = pDocument->GetCommandHistory();
-    pHistory->StartTransaction("Replace Brushes With Meshes");
+    plBrushExportTransaction replace(*pHistory, "Replace Brushes With Meshes");
 
     for (const Baked& b : baked)
     {
-      const plUuid meshComp = AddComponent(pHistory, b.m_pBrush->GetParent()->GetGuid(), "plMeshComponent");
+      const plDocumentObject* pBrush = pDocument->GetObjectManager()->GetObject(b.m_BrushGuid);
+      if (pBrush == nullptr || pBrush->GetParent() == nullptr || pBrush->GetParent()->GetGuid() != b.m_OwnerGuid ||
+          !plBrushPicking::IsBrushComponent(pBrush) || pBrush->GetTypeAccessor().GetValue("Subtractive").ConvertTo<bool>())
+        return plStatus("The brush changed while baking. Replacement cancelled.");
 
-      if (meshComp.IsValid())
-      {
-        plStringBuilder sGuid;
-        plConversionUtils::ToString(b.m_AssetGuid, sGuid);
-        SetProperty(pHistory, meshComp, "Mesh", plString(sGuid));
-        RemoveComponent(pHistory, b.m_pBrush->GetGuid());
-      }
+      const plUuid meshComp = AddComponent(pHistory, b.m_OwnerGuid, "plMeshComponent");
+      if (!meshComp.IsValid())
+        return plStatus("Could not add a mesh component. Replacement cancelled.");
+
+      plStringBuilder sGuid;
+      plConversionUtils::ToString(b.m_AssetGuid, sGuid);
+      PL_SUCCEED_OR_RETURN(SetProperty(pHistory, meshComp, "Mesh", plString(sGuid)));
+      for (const char* szProperty : {"Active", "Color", "CustomData"})
+        PL_SUCCEED_OR_RETURN(SetProperty(pHistory, meshComp, szProperty, pBrush->GetTypeAccessor().GetValue(szProperty)));
+
+      PL_SUCCEED_OR_RETURN(RemoveComponent(pHistory, b.m_BrushGuid));
     }
 
-    pHistory->FinishTransaction();
+    replace.Commit();
   }
 
-  return Done(plFmt("Baked {} brush(es) into mesh assets under Blockout/.", baked.GetCount()));
+  return Done(plFmt("Baked {} brush(es) under Blockout/. Skipped {} cutters or empty brushes.{}", baked.GetCount(), selected.GetCount() - baked.GetCount(),
+    bReplace ? " Check collision, navigation and occlusion on the new meshes." : ""));
 }
 
 plStatus plBrushExport::ConvertGreyBoxes(plDocument* pDocument)
@@ -408,25 +467,31 @@ plStatus plBrushExport::ConvertGreyBoxes(plDocument* pDocument)
     return plStatus(PL_SUCCESS, "No Grey Boxing objects in this scene.");
 
   plCommandHistory* pHistory = pDocument->GetCommandHistory();
-  pHistory->StartTransaction("Convert Grey Boxing To Brushes");
+  plBrushExportTransaction convert(*pHistory, "Convert Grey Boxing To Brushes");
 
   plUInt32 uiSlopedSkipped = 0;
 
   for (const plDocumentObject* pGrey : greyBoxes)
   {
     const auto& acc = pGrey->GetTypeAccessor();
+    if (acc.GetValue("SlopedTop").ConvertTo<bool>() || acc.GetValue("SlopedBottom").ConvertTo<bool>())
+    {
+      ++uiSlopedSkipped;
+      continue;
+    }
+
     const plUuid brush = AddComponent(pHistory, pGrey->GetParent()->GetGuid(), "plBrushComponent");
 
     if (!brush.IsValid())
-      continue;
+      return plStatus("Could not add a brush. Conversion cancelled.");
 
     // the shape enums share their order
-    SetProperty(pHistory, brush, "Shape", acc.GetValue("Shape").ConvertTo<plInt64>());
+    PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, "Shape", acc.GetValue("Shape").ConvertTo<plInt64>()));
 
-    for (const char* szProp : {"SizeNegX", "SizePosX", "SizeNegY", "SizePosY", "SizeNegZ", "SizePosZ", "Detail", "Curvature", "Thickness", "Color", "CustomData",
+    for (const char* szProp : {"Active", "SizeNegX", "SizePosX", "SizeNegY", "SizePosY", "SizeNegZ", "SizePosZ", "Detail", "Curvature", "Thickness", "Color", "CustomData",
            "GenerateCollision", "IncludeInNavmesh", "UseAsOccluder"})
     {
-      SetProperty(pHistory, brush, szProp, acc.GetValue(szProp));
+      PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, szProp, acc.GetValue(szProp)));
     }
 
     const plString sMaterial = acc.GetValue("Material").ConvertTo<plString>();
@@ -437,29 +502,26 @@ plStatus plBrushExport::ConvertGreyBoxes(plDocument* pDocument)
       cmd.m_sProperty = "Materials";
       cmd.m_Index = 0;
       cmd.m_NewValue = sMaterial;
-      pHistory->AddCommand(cmd).LogFailure();
+      PL_SUCCEED_OR_RETURN(pHistory->AddCommand(cmd));
     }
 
-    if (acc.GetValue("SlopedTop").ConvertTo<bool>() || acc.GetValue("SlopedBottom").ConvertTo<bool>())
-      ++uiSlopedSkipped;
-
-    RemoveComponent(pHistory, pGrey->GetGuid());
+    PL_SUCCEED_OR_RETURN(RemoveComponent(pHistory, pGrey->GetGuid()));
   }
 
-  pHistory->FinishTransaction();
+  if (uiSlopedSkipped < greyBoxes.GetCount())
+    convert.Commit();
 
-  if (uiSlopedSkipped > 0)
-    return Done(plFmt("Converted {} Grey Boxing objects. {} sloped spiral(s) became stepped spirals.", greyBoxes.GetCount(), uiSlopedSkipped));
-
-  return Done(plFmt("Converted {} Grey Boxing objects to brushes.", greyBoxes.GetCount()));
+  return Done(plFmt("Converted {} Grey Boxing objects. Left {} sloped objects unchanged.", greyBoxes.GetCount() - uiSlopedSkipped, uiSlopedSkipped));
 }
 
 plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr<const plDocumentObject* const> objects)
 {
   struct Conversion
   {
-    const plDocumentObject* m_pMeshComponent = nullptr;
-    plEditableMesh m_Mesh;
+    plUuid m_ComponentGuid;
+    plUuid m_OwnerGuid;
+    plString m_sMeshGuid;
+    plDataBuffer m_Blob;
     plDynamicArray<plString> m_Materials;
     plBrushFaceAttributeMap m_FaceData;
   };
@@ -506,7 +568,11 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     if (pAssetDoc == nullptr)
       continue;
 
-    const plDocumentObject* pProps = pAssetDoc->GetObjectManager()->GetRootObject()->GetChildren()[0];
+    PL_SCOPE_EXIT(if (!bWasOpen) pAssetDoc->GetDocumentManager()->CloseDocument(pAssetDoc));
+    const auto& children = pAssetDoc->GetObjectManager()->GetRootObject()->GetChildren();
+    if (children.IsEmpty())
+      continue;
+    const plDocumentObject* pProps = children[0];
     const auto& props = pProps->GetTypeAccessor();
 
     plStringBuilder sMeshFile = props.GetValue("MeshFile").ConvertTo<plString>();
@@ -517,14 +583,22 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     const float fScale = plMath::Clamp(props.GetValue("UniformScaling").ConvertTo<float>(), 0.0001f, 10000.0f);
 
     Conversion& conv = conversions.ExpandAndGetRef();
-    conv.m_pMeshComponent = pMeshComp;
+    conv.m_ComponentGuid = pMeshComp->GetGuid();
+    conv.m_OwnerGuid = pObject->GetGuid();
+    conv.m_sMeshGuid = sMeshGuid;
+
+    if (props.GetCount("Materials") > static_cast<plInt32>(plBrushImportLimits::MaxMaterials) ||
+        pMeshComp->GetTypeAccessor().GetCount("Materials") > static_cast<plInt32>(plBrushImportLimits::MaxMaterials))
+      return plStatus("A mesh exceeds the brush limit of 256 material slots. Conversion cancelled.");
 
     // asset slots, overridden per slot by the component
     for (plInt32 i = 0; i < props.GetCount("Materials"); ++i)
     {
       const plUuid slotGuid = props.GetValue("Materials", i).ConvertTo<plUuid>();
       const plDocumentObject* pSlot = pAssetDoc->GetObjectManager()->GetObject(slotGuid);
-      conv.m_Materials.PushBack(pSlot ? pSlot->GetTypeAccessor().GetValue("Resource").ConvertTo<plString>() : plString());
+      if (pSlot == nullptr)
+        return plStatus("A mesh material slot could not be resolved. Conversion cancelled.");
+      conv.m_Materials.PushBack(pSlot->GetTypeAccessor().GetValue("Resource").ConvertTo<plString>());
     }
 
     const auto& compAcc = pMeshComp->GetTypeAccessor();
@@ -537,9 +611,6 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
         conv.m_Materials[i] = sOverride;
       }
     }
-
-    if (!bWasOpen)
-      pAssetDoc->GetDocumentManager()->CloseDocument(pAssetDoc);
 
     if (!plEditorApp::GetSingleton()->MakeDataDirectoryRelativePathAbsolute(sMeshFile))
     {
@@ -572,10 +643,27 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     const plArrayPtr<const plUInt8> indices = buffer.GetIndexBufferData();
     const bool b32 = buffer.Uses32BitIndices();
 
-    auto index = [&](plUInt32 i) -> plUInt32
-    { return b32 ? reinterpret_cast<const plUInt32*>(indices.GetPtr())[i] : reinterpret_cast<const plUInt16*>(indices.GetPtr())[i]; };
+    // A triangle import must fit the editable mesh reader and every referenced material must fit a byte.
+    if (buffer.GetTopology() != plGALPrimitiveTopology::Triangles || buffer.GetVertexCount() > plBrushImportLimits::MaxElements ||
+        buffer.GetPositionData().GetCount() != buffer.GetVertexCount())
+      return plStatus("A mesh has unsupported topology or vertex data. Conversion cancelled.");
 
-    plEditableMesh& mesh = conv.m_Mesh;
+    plUInt32 uiFaces = 0;
+    for (const auto& sub : desc.GetSubMeshes())
+    {
+      if (!plBrushImportLimits::Fits(sub.m_uiMaterialIndex, sub.m_uiFirstPrimitive, sub.m_uiPrimitiveCount, buffer.GetPrimitiveCount(), uiFaces))
+        return plStatus("A submesh exceeds the brush material or geometry limits. Conversion cancelled.");
+      uiFaces += sub.m_uiPrimitiveCount;
+    }
+
+    auto index = [&](plUInt32 i) -> plUInt32
+    {
+      if (indices.IsEmpty())
+        return i;
+      return b32 ? reinterpret_cast<const plUInt32*>(indices.GetPtr())[i] : reinterpret_cast<const plUInt16*>(indices.GetPtr())[i];
+    };
+
+    plEditableMesh mesh;
     mesh.BeginShell(false);
 
     for (plUInt32 v = 0; v < buffer.GetVertexCount(); ++v)
@@ -586,7 +674,12 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
       for (plUInt32 t = sub.m_uiFirstPrimitive; t < sub.m_uiFirstPrimitive + sub.m_uiPrimitiveCount; ++t)
       {
         const plUInt32 corners[3] = {index(t * 3 + 0), index(t * 3 + 1), index(t * 3 + 2)};
-        const plUInt32 uiFace = mesh.AddFace(plArrayPtr<const plUInt32>(corners), mesh.m_uiNextFaceId, static_cast<plUInt8>(plMath::Min<plUInt32>(sub.m_uiMaterialIndex, 255)));
+        for (plUInt32 uiCorner : corners)
+        {
+          if (uiCorner >= buffer.GetVertexCount())
+            return plStatus("A triangle references a missing vertex. Conversion cancelled.");
+        }
+        const plUInt32 uiFace = mesh.AddFace(plArrayPtr<const plUInt32>(corners), mesh.m_uiNextFaceId, static_cast<plUInt8>(sub.m_uiMaterialIndex));
 
         if (bHasUV)
         {
@@ -602,6 +695,10 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
     // split UV seams share positions again, so the brush edits as one surface
     plMeshOps::WeldByDistance(mesh, 0.0001f);
 
+    if (mesh.m_Faces.IsEmpty() || !mesh.IsStructurallyValid())
+      return plStatus("A mesh has no usable brush geometry. Conversion cancelled.");
+    mesh.ToDataBuffer(conv.m_Blob);
+
     // the imported layout's cuts become seams, so a later unwrap keeps the same islands
     if (bHasUV)
     {
@@ -612,19 +709,30 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
       plMeshUV::SeamsFromLayout(mesh, layout, seams);
       plBrushSeams::Replace(conv.m_FaceData, seams);
     }
+
+    if (mesh.FromDataBuffer(conv.m_Blob).Failed())
+      return plStatus("The converted brush failed to reload. Conversion cancelled.");
   }
 
   if (conversions.IsEmpty())
     return plStatus("Mesh to brush: select objects with mesh components whose source file can be read.");
 
   plCommandHistory* pHistory = pDocument->GetCommandHistory();
-  pHistory->StartTransaction("Convert Meshes To Brushes");
+  plBrushExportTransaction convert(*pHistory, "Convert Meshes To Brushes");
 
   for (const Conversion& conv : conversions)
   {
-    const plUuid brush = AddComponent(pHistory, conv.m_pMeshComponent->GetParent()->GetGuid(), "plBrushComponent");
+    const plDocumentObject* pSource = pDocument->GetObjectManager()->GetObject(conv.m_ComponentGuid);
+    if (pSource == nullptr || pSource->GetParent() == nullptr || pSource->GetParent()->GetGuid() != conv.m_OwnerGuid ||
+        pSource->GetTypeAccessor().GetValue("Mesh").ConvertTo<plString>() != conv.m_sMeshGuid)
+      return plStatus("A source mesh changed. Conversion cancelled.");
+
+    const plUuid brush = AddComponent(pHistory, conv.m_OwnerGuid, "plBrushComponent");
     if (!brush.IsValid())
-      continue;
+      return plStatus("Could not add a brush. Conversion cancelled.");
+
+    for (const char* szProperty : {"Active", "Color", "CustomData"})
+      PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, szProperty, pSource->GetTypeAccessor().GetValue(szProperty)));
 
     for (plUInt32 i = 0; i < conv.m_Materials.GetCount(); ++i)
     {
@@ -633,30 +741,28 @@ plStatus plBrushExport::ConvertMeshesToBrushes(plDocument* pDocument, plArrayPtr
       cmd.m_sProperty = "Materials";
       cmd.m_Index = static_cast<plInt32>(i);
       cmd.m_NewValue = conv.m_Materials[i];
-      pHistory->AddCommand(cmd).LogFailure();
+      PL_SUCCEED_OR_RETURN(pHistory->AddCommand(cmd));
     }
 
-    plDataBuffer blob;
-    conv.m_Mesh.ToDataBuffer(blob);
-    SetProperty(pHistory, brush, "Shape", static_cast<plInt64>(plBrushShape::Editable));
-    SetProperty(pHistory, brush, "StoredMesh", blob);
+    PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, "Shape", static_cast<plInt64>(plBrushShape::Editable)));
+    PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, "StoredMesh", conv.m_Blob));
 
     if (!conv.m_FaceData.IsEmpty())
     {
       plDataBuffer faceData;
       plBrushFaceAttributeCodec::Write(conv.m_FaceData, faceData);
-      SetProperty(pHistory, brush, "FaceData", faceData);
+      PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, "FaceData", faceData));
     }
 
     // imported meshes carry their own normals; hard 0 would facet curved models
-    SetProperty(pHistory, brush, "SmoothingAngle", plAngle::MakeFromDegree(60.0f));
+    PL_SUCCEED_OR_RETURN(SetProperty(pHistory, brush, "SmoothingAngle", plAngle::MakeFromDegree(60.0f)));
 
-    RemoveComponent(pHistory, conv.m_pMeshComponent->GetGuid());
+    PL_SUCCEED_OR_RETURN(RemoveComponent(pHistory, conv.m_ComponentGuid));
   }
 
-  pHistory->FinishTransaction();
+  convert.Commit();
 
-  return Done(plFmt("Converted {} mesh(es) into brushes.", conversions.GetCount()));
+  return Done(plFmt("Converted {} mesh(es) into brushes. Skipped {} objects.", conversions.GetCount(), objects.GetCount() - conversions.GetCount()));
 }
 
 
