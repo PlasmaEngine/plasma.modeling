@@ -6,6 +6,7 @@
 #include <Core/WorldSerializer/WorldReader.h>
 #include <Core/WorldSerializer/WorldWriter.h>
 #include <Foundation/IO/MemoryStream.h>
+#include <ModelingPlugin/Modeling/BrushBakePolicy.h>
 #include <ModelingPlugin/Modeling/BrushComponent.h>
 #include <ModelingPlugin/Modeling/BrushEvaluator.h>
 #include <ModelingPlugin/Modeling/BrushWorldModule.h>
@@ -390,7 +391,7 @@ void plBrushComponent::SetStoredMesh(const plDataBuffer& data)
 void plBrushComponent::SetMaterial(plUInt32 uiIndex, const plMaterialResourceHandle& hMaterial)
 {
   // face slots are 8 bit
-  if (uiIndex > 255)
+  if (!plBrushBakePolicy::CanAddMaterial(uiIndex))
   {
     plLog::Error("Invalid material slot index on brush component.");
     return;
@@ -478,9 +479,34 @@ void plBrushComponent::BuildEditableMesh(plEditableMesh& out_mesh) const
   }
 }
 
+bool plBrushComponent::IsEligibleForBake(bool bIncludePrefabGeometry) const
+{
+  return plBrushBakePolicy::IsEligible(*this, bIncludePrefabGeometry, plStringView("Editor"), plStringView("Exclude From Export"));
+}
+
 void plBrushComponent::BuildEvaluatedMesh(plEditableMesh& out_mesh) const
 {
+  BuildEvaluatedMeshInternal(out_mesh, false).IgnoreResult();
+}
+
+plResult plBrushComponent::BuildExportMesh(plEditableMesh& out_mesh) const
+{
+  return BuildEvaluatedMeshInternal(out_mesh, true);
+}
+
+plResult plBrushComponent::BuildEvaluatedMeshInternal(plEditableMesh& out_mesh, bool bForExport) const
+{
+  if (bForExport)
+  {
+    const plTransform transform = GetOwner()->GetGlobalTransform();
+    const plVec3 scale = transform.m_vScale.Abs();
+    if (!transform.IsValid() || plMath::Min(scale.x, scale.y, scale.z) <= plMath::SmallEpsilon<float>())
+      return PL_FAILURE;
+  }
+
   BuildEditableMesh(out_mesh);
+  if (bForExport && m_bDamagedMesh)
+    return PL_FAILURE;
 
   plHybridArray<plBrushCutterInput, 4> cutters;
   plHybridArray<plBrushRoomInput, 4> rooms;
@@ -497,17 +523,19 @@ void plBrushComponent::BuildEvaluatedMesh(plEditableMesh& out_mesh) const
       worldBounds.TransformFromOrigin(GetOwner()->GetGlobalTransform().GetAsMat4());
 
       const bool bHasRooms = plMeshCSG::HasInvertedShell(out_mesh);
-      pModule->GatherCutters(this, worldBounds, cutters, bHasRooms);
+      pModule->GatherCutters(this, worldBounds, cutters, bHasRooms, bForExport);
 
       if (bHasRooms)
       {
-        pModule->GatherRooms(this, cutters, rooms);
+        pModule->GatherRooms(this, cutters, rooms, bForExport);
         roomContext.m_OtherRooms = rooms.GetArrayPtr();
       }
     }
   }
 
-  plBrushEvaluator::Evaluate(out_mesh, GetOwner()->GetGlobalTransform(), cutters, m_FaceAttributes, nullptr, &roomContext);
+  plDynamicArray<plUInt32> refused;
+  plBrushEvaluator::Evaluate(out_mesh, GetOwner()->GetGlobalTransform(), cutters, m_FaceAttributes, bForExport ? &refused : nullptr, &roomContext);
+  return refused.IsEmpty() ? PL_SUCCESS : PL_FAILURE;
 }
 
 const plTransform* plBrushComponent::GetUVSpace(plTransform& ref_storage) const
@@ -641,11 +669,20 @@ plTypedResourceHandle<ResourceType> plBrushComponent::GenerateMesh() const
 void plBrushComponent::OnBuildStaticMesh(plMsgBuildStaticMesh& msg) const
 {
   // a cutter is negative space — its collision is the holes it leaves in others
-  if (!m_bGenerateCollision || m_bSubtractive)
+  if (!m_bGenerateCollision || m_bSubtractive || !IsEligibleForBake(true))
     return;
 
   plEditableMesh mesh;
-  BuildEvaluatedMesh(mesh);
+  if (BuildExportMesh(mesh).Failed())
+  {
+    // The live evaluator skips a refused cutter and returns the rest of the wall. Keep its collision too.
+    if (mesh.m_Faces.IsEmpty() || !mesh.IsStructurallyValid())
+    {
+      plLog::Error("Cannot build static collision for brush '{}'. Check stored geometry and scale.", GetOwner()->GetName());
+      return;
+    }
+    plLog::Warning("Static collision for '{}' ignores refused cutters, matching live evaluation.", GetOwner()->GetName());
+  }
 
   plGeometry geom;
   plDynamicArray<plBrushSubMeshRange> ranges;
@@ -654,6 +691,7 @@ void plBrushComponent::OnBuildStaticMesh(plMsgBuildStaticMesh& msg) const
   auto* pDesc = msg.m_pStaticMeshDescription;
   const plTransform t = GetOwner()->GetGlobalTransform();
 
+  const bool bMirror = t.HasMirrorScaling();
   const plUInt32 uiVertexOffset = pDesc->m_Vertices.GetCount();
 
   for (const auto& vert : geom.GetVertices())
@@ -672,9 +710,9 @@ void plBrushComponent::OnBuildStaticMesh(plMsgBuildStaticMesh& msg) const
       const auto& poly = geom.GetPolygons()[uiTri];
 
       auto& tri = pDesc->m_Triangles.ExpandAndGetRef();
-      tri.m_uiVertexIndices[0] = uiVertexOffset + poly.m_Vertices[0];
+      tri.m_uiVertexIndices[0] = uiVertexOffset + poly.m_Vertices[bMirror ? 2 : 0];
       tri.m_uiVertexIndices[1] = uiVertexOffset + poly.m_Vertices[1];
-      tri.m_uiVertexIndices[2] = uiVertexOffset + poly.m_Vertices[2];
+      tri.m_uiVertexIndices[2] = uiVertexOffset + poly.m_Vertices[bMirror ? 0 : 2];
     }
 
     subMesh.m_uiNumTriangles = range.m_uiNumTriangles;

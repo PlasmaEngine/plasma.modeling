@@ -35,8 +35,14 @@ public:
   /// cutters overlapping those, since a room's passage ends where another cutter begins.
   void GatherCutters(const plBrushComponent* pTarget, const plBoundingBox& targetWorldBounds, plDynamicArray<plBrushCutterInput>& out_cutters, bool bForRooms = false) const;
 
+  void GatherCutters(const plBrushComponent* pTarget, const plBoundingBox& targetWorldBounds, plDynamicArray<plBrushCutterInput>& out_cutters,
+    bool bForRooms, bool bForExport) const;
+
   /// \brief The room shells of every other additive brush in pTarget's scope that one of the cutters reaches.
   void GatherRooms(const plBrushComponent* pTarget, plArrayPtr<const plBrushCutterInput> cutters, plDynamicArray<plBrushRoomInput>& out_rooms) const;
+
+  void GatherRooms(const plBrushComponent* pTarget, plArrayPtr<const plBrushCutterInput> cutters, plDynamicArray<plBrushRoomInput>& out_rooms,
+    bool bForExport) const;
 
 private:
   void DetectChanges(const plWorldModule::UpdateContext& context);
